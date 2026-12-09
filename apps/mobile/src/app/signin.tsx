@@ -1,55 +1,81 @@
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
   StyleSheet,
-  View,
   Text,
   TextInput,
-  Pressable,
-  Platform,
-  KeyboardAvoidingView,
-  ScrollView,
+  View,
 } from 'react-native';
 import { Image } from 'expo-image';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 
-import { Radius, Tokens, Spacing } from '@/constants/theme';
+import { Radius, Spacing, Tokens } from '@/constants/theme';
 import { useOwnerMobile } from '@/pages/owner dashboard';
 
 export default function SignInScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { setUserProfile } = useOwnerMobile();
+  const { signIn, signInWithGoogle } = useOwnerMobile();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSignIn = () => {
-    if (email.trim()) {
-      const localName = email.trim().split('@')[0]?.replace(/[._-]+/g, ' ') || 'James Robinson';
-      const formattedName = localName
-        .split(/\s+/)
-        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-        .join(' ');
-      setUserProfile({
-        email: email.trim(),
-        fullName: formattedName,
-      });
+  const handleSignIn = async () => {
+    setErrorMsg(null);
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      setErrorMsg('Please enter both your email address and password.');
+      return;
     }
+
+    setSubmitting(true);
     try {
+      const result = await signIn(trimmedEmail, password);
+      if (!result.ok) {
+        const isNetworkErr =
+          result.error.toLowerCase().includes('reach') ||
+          result.error.toLowerCase().includes('timed out');
+        setErrorMsg(
+          isNetworkErr
+            ? result.error
+            : 'Invalid email or password. Please check your credentials and try again.'
+        );
+        return;
+      }
       router.replace('/dashboard');
-    } catch {
-      // Fallback
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleGoogleSignIn = () => {
-    // Google SSO trigger
+  const handleGoogleSignIn = async () => {
+    setErrorMsg(null);
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setErrorMsg(
+        'Enter your registered Google email in the Email Address field below, then tap Continue with Google.'
+      );
+      return;
+    }
+
+    setSubmitting(true);
     try {
+      const result = await signInWithGoogle(trimmedEmail);
+      if (!result.ok) {
+        setErrorMsg(result.error);
+        return;
+      }
       router.replace('/dashboard');
-    } catch {
-      // Fallback
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -76,15 +102,24 @@ export default function SignInScreen() {
           />
           <Text style={styles.title}>Welcome back</Text>
           <Text style={styles.subtitle}>
-            Sign in to access your projects and verified engineers
+            Sign in with your Vantaged Owner account (shared across web &amp; mobile)
           </Text>
         </View>
 
+        {/* Error Banner */}
+        {errorMsg && (
+          <View style={styles.errorBanner}>
+            <Text style={styles.errorText}>{errorMsg}</Text>
+          </View>
+        )}
+
         {/* Google SSO Button */}
         <Pressable
+          disabled={submitting}
           style={({ pressed }) => [
             styles.googleButton,
             pressed && styles.googleButtonPressed,
+            submitting && { opacity: 0.6 },
           ]}
           onPress={handleGoogleSignIn}
           accessibilityRole="button"
@@ -106,7 +141,6 @@ export default function SignInScreen() {
 
         {/* Credentials Form */}
         <View style={styles.form}>
-          {/* Email Address Field */}
           <View style={styles.inputGroup}>
             <Text style={styles.label}>Email Address</Text>
             <TextInput
@@ -114,14 +148,17 @@ export default function SignInScreen() {
               placeholder="name@example.com"
               placeholderTextColor="#A3A0B8"
               value={email}
-              onChangeText={setEmail}
+              onChangeText={(t) => {
+                setEmail(t);
+                if (errorMsg) setErrorMsg(null);
+              }}
               keyboardType="email-address"
               autoCapitalize="none"
               autoCorrect={false}
+              editable={!submitting}
             />
           </View>
 
-          {/* Password Field */}
           <View style={styles.inputGroup}>
             <Text style={styles.label}>Password</Text>
             <TextInput
@@ -129,21 +166,31 @@ export default function SignInScreen() {
               placeholder="••••••••"
               placeholderTextColor="#A3A0B8"
               value={password}
-              onChangeText={setPassword}
+              onChangeText={(t) => {
+                setPassword(t);
+                if (errorMsg) setErrorMsg(null);
+              }}
               secureTextEntry
+              editable={!submitting}
+              onSubmitEditing={handleSignIn}
             />
           </View>
 
-          {/* Sign In Primary Button (Owner Dashboard border-radius: 10px) */}
           <Pressable
+            disabled={submitting}
             style={({ pressed }) => [
               styles.signInButton,
               pressed && styles.signInButtonPressed,
+              submitting && { opacity: 0.7 },
             ]}
             onPress={handleSignIn}
             accessibilityRole="button"
             accessibilityLabel="Sign In">
-            <Text style={styles.signInButtonText}>Sign In</Text>
+            {submitting ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <Text style={styles.signInButtonText}>Sign In</Text>
+            )}
           </Pressable>
 
           {/* Don't have an account? Sign Up */}
@@ -158,9 +205,7 @@ export default function SignInScreen() {
           </View>
 
           {/* Back to Welcome */}
-          <Pressable
-            style={styles.backButton}
-            onPress={() => router.push('/')}>
+          <Pressable style={styles.backButton} onPress={() => router.push('/')}>
             <Text style={styles.backButtonText}>← Back to Welcome</Text>
           </Pressable>
         </View>
@@ -181,7 +226,7 @@ const styles = StyleSheet.create({
   },
   header: {
     alignItems: 'center',
-    marginBottom: Spacing[5],
+    marginBottom: Spacing[4],
   },
   logo: {
     width: 175,
@@ -203,11 +248,30 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#7C7894',
     textAlign: 'center',
-    maxWidth: 290,
+    maxWidth: 300,
     lineHeight: 18,
     fontFamily: Platform.select({
       ios: 'Outfit',
       android: 'Outfit',
+      default: 'Outfit, sans-serif',
+    }),
+  },
+  errorBanner: {
+    backgroundColor: '#FFF1F2',
+    borderWidth: 1,
+    borderColor: '#FECDD3',
+    borderRadius: Radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: Spacing[3],
+  },
+  errorText: {
+    color: '#BE123C',
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontFamily: Platform.select({
+      ios: 'Outfit-SemiBold',
+      android: 'Outfit-SemiBold',
       default: 'Outfit, sans-serif',
     }),
   },
@@ -216,7 +280,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
     borderColor: '#E2E0EC',
-    borderRadius: Radius.md, // 10px (Owner dashboard rounded-md)
+    borderRadius: Radius.md,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -290,7 +354,7 @@ const styles = StyleSheet.create({
     height: 48,
     borderWidth: 1,
     borderColor: '#E2E0EC',
-    borderRadius: Radius.md, // 10px (Owner dashboard rounded-md)
+    borderRadius: Radius.md,
     paddingHorizontal: 14,
     fontSize: 14,
     color: '#261A66',
@@ -302,9 +366,9 @@ const styles = StyleSheet.create({
     }),
   },
   signInButton: {
-    backgroundColor: Tokens.color.orange[500], // #EF5F18
+    backgroundColor: Tokens.color.orange[500],
     height: 50,
-    borderRadius: Radius.md, // 10px
+    borderRadius: Radius.md,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: Spacing[2],

@@ -115,7 +115,7 @@
       "summary": "Stone aggregate grading sieve analysis, prime coat bitumen spray rate test, rolling pass compaction",
       "weightBps": 2000,
       "trancheAmount": 20000000,
-      "status": "In Progress",
+      "status": "Approved",
       "dueDate": "3 to 5 Months",
       "checklist": [
         {
@@ -140,7 +140,9 @@
           "fileSize": "48 KB"
         }
       ],
-      "comments": []
+      "comments": [],
+      "submittedAt": "Just now",
+      "approvedAt": "Today"
     },
     {
       "id": "stg-4",
@@ -149,18 +151,21 @@
       "summary": "80mm heavy-duty paver crushing strength (>=45 MPa), sand bed leveling, asphalt core temperature & thickness test",
       "weightBps": 2000,
       "trancheAmount": 20000000,
-      "status": "Scheduled",
+      "status": "Approved",
       "dueDate": "3 to 5 Months",
       "checklist": [
         {
           "id": "chk-4-1",
           "label": "80mm heavy-duty paver crushing strength (>=45 MPa), sand bed leveling, asphalt core temperature & thickness test",
           "requiredProof": "Min 3 GPS Photos",
-          "isCompleted": false
+          "isCompleted": true,
+          "ownerFlagged": false
         }
       ],
       "proofItems": [],
-      "comments": []
+      "comments": [],
+      "submittedAt": "Just now",
+      "approvedAt": "Today"
     },
     {
       "id": "stg-5",
@@ -169,7 +174,7 @@
       "summary": "Galvanized pole footing depth, solar battery storage autonomy check, thermoplastic road marking reflectivity",
       "weightBps": 2000,
       "trancheAmount": 20000000,
-      "status": "Scheduled",
+      "status": "In Progress",
       "dueDate": "3 to 5 Months",
       "checklist": [
         {
@@ -302,8 +307,8 @@
       "description": "Stone aggregate grading sieve analysis, prime coat bitumen spray rate test, rolling pass compaction",
       "weightPercent": 20,
       "trancheAmount": 20000000,
-      "status": "In Progress",
-      "ballInCourt": "Contractor",
+      "status": "Approved",
+      "ballInCourt": "Completed",
       "startDate": "In schedule",
       "targetEndDate": "3 to 5 Months",
       "checklist": [
@@ -327,7 +332,9 @@
           "checklistItemId": "chk-3-1"
         }
       ],
-      "comments": []
+      "comments": [],
+      "completedDate": "Today",
+      "verifiedBy": "Ukomah Izuchukwu (Owner)"
     },
     {
       "id": "stg-4",
@@ -337,8 +344,8 @@
       "description": "80mm heavy-duty paver crushing strength (>=45 MPa), sand bed leveling, asphalt core temperature & thickness test",
       "weightPercent": 20,
       "trancheAmount": 20000000,
-      "status": "Scheduled",
-      "ballInCourt": "Contractor",
+      "status": "Approved",
+      "ballInCourt": "Owner Review Required",
       "startDate": "In schedule",
       "targetEndDate": "3 to 5 Months",
       "checklist": [
@@ -349,7 +356,9 @@
         }
       ],
       "proofMedia": [],
-      "comments": []
+      "comments": [],
+      "completedDate": "Today",
+      "verifiedBy": "Ukomah Izuchukwu (Owner)"
     },
     {
       "id": "stg-5",
@@ -359,7 +368,7 @@
       "description": "Galvanized pole footing depth, solar battery storage autonomy check, thermoplastic road marking reflectivity",
       "weightPercent": 20,
       "trancheAmount": 20000000,
-      "status": "Scheduled",
+      "status": "In Progress",
       "ballInCourt": "Contractor",
       "startDate": "In schedule",
       "targetEndDate": "3 to 5 Months",

@@ -1,8 +1,18 @@
 import { NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
+import { createTransferRecipient } from "../../../lib/paystack";
 
 export const dynamic = "force-dynamic";
+
+export interface ContractorBankAccount {
+  bankName: string;
+  bankCode: string;
+  accountNumber: string;
+  accountName: string;
+  paystackRecipientCode?: string;
+  verifiedAt?: string;
+}
 
 export interface ProvisionedContractorAccount {
   id: string;
@@ -22,6 +32,7 @@ export interface ProvisionedContractorAccount {
   baseSlots?: number;
   extraSlots?: number;
   slotsUsed?: number;
+  bankAccount?: ContractorBankAccount;
   updatedAt?: string;
 }
 
@@ -54,6 +65,10 @@ function readAccounts(): ProvisionedContractorAccount[] {
 function writeAccounts(accounts: ProvisionedContractorAccount[]): void {
   const filePath = getStoragePath();
   fs.writeFileSync(filePath, JSON.stringify(accounts, null, 2), "utf8");
+}
+
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204 });
 }
 
 export async function GET() {
@@ -134,6 +149,7 @@ export async function PATCH(request: Request) {
       baseSlots,
       extraSlots,
       slotsUsed,
+      bankAccount,
     } = body;
 
     const accounts = readAccounts();
@@ -155,6 +171,35 @@ export async function PATCH(request: Request) {
       );
     }
 
+    // If bankAccount details are provided, proactively create/cache a Paystack Transfer Recipient
+    let resolvedBankAccount: ContractorBankAccount | undefined = undefined;
+    if (bankAccount && bankAccount.accountNumber && bankAccount.bankCode && bankAccount.accountName) {
+      let recipientCode = bankAccount.paystackRecipientCode || accounts[idx].bankAccount?.paystackRecipientCode;
+      const acctChanged =
+        accounts[idx].bankAccount?.accountNumber !== bankAccount.accountNumber ||
+        accounts[idx].bankAccount?.bankCode !== bankAccount.bankCode;
+      if (!recipientCode || acctChanged) {
+        try {
+          const rec = await createTransferRecipient({
+            name: String(bankAccount.accountName).trim(),
+            accountNumber: String(bankAccount.accountNumber).replace(/\D/g, ""),
+            bankCode: String(bankAccount.bankCode).trim(),
+          });
+          recipientCode = rec.recipient_code;
+        } catch (recErr) {
+          console.warn("[contractor-accounts] Paystack recipient creation skipped:", recErr);
+        }
+      }
+      resolvedBankAccount = {
+        bankName: String(bankAccount.bankName || ""),
+        bankCode: String(bankAccount.bankCode).trim(),
+        accountNumber: String(bankAccount.accountNumber).replace(/\D/g, ""),
+        accountName: String(bankAccount.accountName).trim(),
+        paystackRecipientCode: recipientCode,
+        verifiedAt: bankAccount.verifiedAt || new Date().toISOString(),
+      };
+    }
+
     const updated: ProvisionedContractorAccount = {
       ...accounts[idx],
       ...(status === "ACTIVE" || status === "SUSPENDED" ? { status } : {}),
@@ -163,6 +208,7 @@ export async function PATCH(request: Request) {
       ...(typeof baseSlots === "number" ? { baseSlots } : {}),
       ...(typeof extraSlots === "number" ? { extraSlots } : {}),
       ...(typeof slotsUsed === "number" ? { slotsUsed } : {}),
+      ...(resolvedBankAccount ? { bankAccount: resolvedBankAccount } : {}),
       updatedAt: new Date().toISOString(),
     };
 

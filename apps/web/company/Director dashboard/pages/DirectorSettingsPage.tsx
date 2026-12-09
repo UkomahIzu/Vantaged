@@ -473,12 +473,38 @@ export function DirectorSettingsPage() {
     showToast("Legal update request sent for Admin verification.");
   };
 
-  const handleSaveBank = (e: React.FormEvent) => {
+  const syncBankAccountToBackend = async (nextBank: BankAccountData, bankCode: string) => {
+    try {
+      const session = getContractorSession();
+      if (!session) return;
+      await fetch("/api/contractor-accounts", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: session.userId,
+          email: session.email,
+          companyName: session.companyName,
+          bankAccount: {
+            bankName: nextBank.bankName,
+            bankCode,
+            accountNumber: nextBank.accountNumber.replace(/\D/g, ""),
+            accountName: nextBank.accountName,
+            verifiedAt: new Date().toISOString(),
+          },
+        }),
+      });
+    } catch {
+      // ignore transient network failure
+    }
+  };
+
+  const handleSaveBank = async (e: React.FormEvent) => {
     e.preventDefault();
     const updated = { ...bank, lastUpdated: "Updated · 48h security lock active" };
     setBank(updated);
     writeLocalData("vantaged_director_bank_account", updated);
-    showToast("Bank payout details updated.");
+    await syncBankAccountToBackend(updated, selectedBankCode);
+    showToast("Bank payout details saved & linked to Paystack transfers.");
   };
 
   const handleVerifyBankWithPaystack = async () => {
@@ -491,9 +517,12 @@ export function DirectorSettingsPage() {
       showToast(`NUBAN check failed: ${res.error}`);
       return;
     }
-    setBank((prev) => ({ ...prev, accountName: res.accountName }));
+    const nextBank = { ...bank, accountName: res.accountName };
+    setBank(nextBank);
+    writeLocalData("vantaged_director_bank_account", nextBank);
+    await syncBankAccountToBackend(nextBank, selectedBankCode);
     setBankVerifiedStatus(`Verified via Paystack: ${res.accountName}`);
-    showToast(`Account verified: ${res.accountName}`);
+    showToast(`Account verified & registered for Paystack payouts: ${res.accountName}`);
   };
 
   const handleSelectPlan = async (planId: ContractorPricingTier["id"], planName: string) => {

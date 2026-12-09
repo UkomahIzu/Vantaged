@@ -12,6 +12,7 @@ import {
   getOwnerSession,
   readRegisteredOwners,
 } from "./vantagedAuth";
+import { calculateEscrowSplit } from "./vantagedEscrowFees";
 
 export function pushProjectStateToBackend(entries: Record<string, any>): void {
   if (typeof window === "undefined") return;
@@ -796,12 +797,16 @@ export function appendSharedMessage(params: {
   text: string;
 }): SharedConversationThread[] {
   const threads = readSharedConversations();
+  const msgTimestamp = new Date().toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
   const newMsg: SharedChatMessage = {
-    id: `msg-${Date.now()}`,
+    id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     sender: params.sender,
     senderName: params.senderName,
     text: params.text.trim(),
-    timestamp: "Just now",
+    timestamp: msgTimestamp,
     status: "delivered",
   };
 
@@ -812,7 +817,7 @@ export function appendSharedMessage(params: {
     return {
       ...t,
       lastMessage: newMsg.text,
-      lastMessageTime: "Just now",
+      lastMessageTime: msgTimestamp,
       ownerUnreadCount:
         params.sender === "contractor" ? t.ownerUnreadCount + 1 : 0,
       contractorUnreadCount:
@@ -824,15 +829,25 @@ export function appendSharedMessage(params: {
   saveSharedConversations(updated);
 
   if (typeof window !== "undefined") {
+    const t = targetThread as SharedConversationThread | null;
     fetch("/api/conversations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "append_message",
         conversationId: params.conversationId,
+        projectId: t?.projectId,
+        projectTitle: t?.projectTitle,
+        ownerId: t?.ownerId,
+        ownerName: t?.ownerName,
+        companyId: t?.companyId,
+        contractorName: t?.contractorName,
+        contractorCompany: t?.contractorCompany,
+        messageId: newMsg.id,
         sender: params.sender,
         senderName: params.senderName,
         text: params.text.trim(),
+        timestamp: msgTimestamp,
       }),
     }).catch(() => {});
   }
@@ -870,6 +885,16 @@ export function markConversationRead(
   viewer: "owner" | "contractor"
 ): SharedConversationThread[] {
   const threads = readSharedConversations();
+  const target = threads.find((t) => t.id === conversationId);
+  if (!target) return threads;
+
+  const currentUnread =
+    viewer === "owner" ? target.ownerUnreadCount : target.contractorUnreadCount;
+  // Prevent infinite SHARED_SYNC_EVENT / PATCH loops when already read
+  if (!currentUnread || currentUnread <= 0) {
+    return threads;
+  }
+
   const updated = threads.map((t) => {
     if (t.id !== conversationId) return t;
     return viewer === "owner"
@@ -1539,6 +1564,13 @@ export function syncOwnerStageDecisionToContractor(params: {
       const ownerTranchesKey = `vantaged_tranches_${canonicalId}`;
       const oTranchesRaw = localStorage.getItem(ownerTranchesKey);
       const oTranches: any[] = oTranchesRaw ? JSON.parse(oTranchesRaw) : [];
+      const oTranchesTotal =
+        Array.isArray(oTranches) && oTranches.length > 0
+          ? oTranches.reduce((sum: number, t: any) => sum + (Number(t.amount) || 0), 0)
+          : 0;
+      const grossTrancheAmt = approvedStageTrancheAmount || 15000000;
+      const escrowSplit = calculateEscrowSplit(grossTrancheAmt, oTranchesTotal || grossTrancheAmt);
+
       if (Array.isArray(oTranches) && oTranches.length > 0) {
         const updatedOTranches = oTranches.map((t: any) => {
           const match =
@@ -1550,8 +1582,13 @@ export function syncOwnerStageDecisionToContractor(params: {
               ...t,
               status: "Paid to Builder",
               paidDate: "Today",
+              paidAt: new Date().toISOString(),
               bankSessionId: nipRef,
               contractorConfirmed: false,
+              platformFeePercent: escrowSplit.platformFeePercent,
+              platformFeeNaira: escrowSplit.platformFeeNaira,
+              netPayoutNaira: escrowSplit.netPayoutNaira,
+              notes: `Released ₦${escrowSplit.netPayoutNaira.toLocaleString("en-NG")} net to builder after ${escrowSplit.platformFeePercent}% Vantaged Escrow Fee (₦${escrowSplit.platformFeeNaira.toLocaleString("en-NG")}).`,
             };
           }
           return t;
@@ -1605,18 +1642,19 @@ export function syncOwnerStageDecisionToContractor(params: {
         category: "receipt",
         projectTitle: params.stageTitle,
         title: `Owner Approved ${params.stageTitle} — Confirm Payment Receipt (3d)`,
-        description: `Payment transfer ${nipRef} has been released via Paystack Escrow. Confirm bank receipt within 3 days.`,
+        description: `Net payout ₦${escrowSplit.netPayoutNaira.toLocaleString("en-NG")} (${escrowSplit.platformFeePercent}% Vantaged fee: ₦${escrowSplit.platformFeeNaira.toLocaleString("en-NG")}) released via Paystack Escrow (${nipRef}). Confirm bank receipt within 3 days.`,
         href: `/contractor/projects/${canonicalId}/transactions`,
       });
 
-      // Trigger backend Paystack stage payout record & transfer
+      // Trigger backend Paystack stage payout record & real split transfer
       fetch("/api/paystack/payout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           projectId: canonicalId,
           stageTitle: params.stageTitle,
-          amountNaira: approvedStageTrancheAmount || 15000000,
+          amountNaira: grossTrancheAmt,
+          contractValueNaira: oTranchesTotal || grossTrancheAmt,
         }),
       }).catch(() => {});
     }

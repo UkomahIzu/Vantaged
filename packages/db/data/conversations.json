@@ -13,11 +13,52 @@
     "contractorPhone": "Verified Builder",
     "avatar": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=120&h=120&fit=crop&crop=face",
     "isOnline": true,
-    "lastMessage": "Project conversation opened. Send your first message.",
-    "lastMessageTime": "Just now",
+    "lastMessage": "NO, YOU ARE GAY, STAY AWAY",
+    "lastMessageTime": "23:34",
     "ownerUnreadCount": 0,
     "contractorUnreadCount": 0,
-    "messages": []
+    "messages": [
+      {
+        "id": "msg-1796080186108",
+        "sender": "owner",
+        "senderName": "Ukomah Izuchukwu",
+        "text": "Gay",
+        "timestamp": "Just now",
+        "status": "delivered"
+      },
+      {
+        "id": "msg-1796080301353",
+        "sender": "contractor",
+        "senderName": "Crane & Stone Engineering Limited 2",
+        "text": "Y call me gay",
+        "timestamp": "Just now",
+        "status": "delivered"
+      },
+      {
+        "id": "msg-1796081664810-h1n1",
+        "sender": "owner",
+        "senderName": "Ukomah Izuchukwu",
+        "text": "cause u are gay",
+        "timestamp": "23:34",
+        "status": "delivered"
+      },
+      {
+        "id": "msg-1796081678125-r5b0",
+        "sender": "contractor",
+        "senderName": "Crane & Stone Engineering Limited 2",
+        "text": "Let's schedule a walkthrough",
+        "timestamp": "23:34",
+        "status": "delivered"
+      },
+      {
+        "id": "msg-1796081697887-00o9",
+        "sender": "owner",
+        "senderName": "Ukomah Izuchukwu",
+        "text": "NO, YOU ARE GAY, STAY AWAY",
+        "timestamp": "23:34",
+        "status": "delivered"
+      }
+    ]
   },
   {
     "id": "conv-proj-1795653417379",

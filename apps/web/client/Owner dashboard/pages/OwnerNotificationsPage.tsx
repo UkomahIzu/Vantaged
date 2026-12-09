@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { SidebarNav } from "../components/SidebarNav";
 import { HeaderBar } from "../components/HeaderBar";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
+import { VantagedCheckbox, VantagedToggle } from "../../../shared/VantagedCheckbox";
 import { useDemoMode } from "../hooks/useDemoMode";
 import { useOwnerSubscription } from "../hooks/useOwnerSubscription";
 import {
@@ -567,7 +568,7 @@ export function OwnerNotificationsPage() {
             </div>
 
             <div className="p-5 flex flex-col gap-3 text-xs">
-              <div className="p-3 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
+              <div className="p-3.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
                 <div>
                   <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] text-xs">
                     Stage Reviews &amp; Proof
@@ -576,29 +577,21 @@ export function OwnerNotificationsPage() {
                     Contractor milestone readiness &amp; negotiations
                   </p>
                 </div>
-                <div className="flex items-center gap-2.5 shrink-0 text-[11px] font-semibold">
-                  <label className="flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.pushMilestones}
-                      onChange={(e) => setSettings({ ...settings, pushMilestones: e.target.checked })}
-                      className="accent-[var(--vt-color-orange-500,#EF5F18)] rounded"
-                    />
-                    Push
-                  </label>
-                  <label className="flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.emailMilestones}
-                      onChange={(e) => setSettings({ ...settings, emailMilestones: e.target.checked })}
-                      className="accent-[var(--vt-color-orange-500,#EF5F18)] rounded"
-                    />
-                    Email
-                  </label>
+                <div className="flex items-center gap-2 shrink-0">
+                  <VantagedCheckbox
+                    label="Push"
+                    checked={settings.pushMilestones}
+                    onChange={(val) => setSettings({ ...settings, pushMilestones: val })}
+                  />
+                  <VantagedCheckbox
+                    label="Email"
+                    checked={settings.emailMilestones}
+                    onChange={(val) => setSettings({ ...settings, emailMilestones: val })}
+                  />
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
+              <div className="p-3.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
                 <div>
                   <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] text-xs">
                     Escrow Deposits &amp; Payouts
@@ -607,38 +600,26 @@ export function OwnerNotificationsPage() {
                     Tranche movements &amp; receipt confirmations
                   </p>
                 </div>
-                <div className="flex items-center gap-2.5 shrink-0 text-[11px] font-semibold">
-                  <label className="flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.pushEscrow}
-                      onChange={(e) => setSettings({ ...settings, pushEscrow: e.target.checked })}
-                      className="accent-[var(--vt-color-orange-500,#EF5F18)] rounded"
-                    />
-                    Push
-                  </label>
-                  <label className="flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.emailEscrow}
-                      onChange={(e) => setSettings({ ...settings, emailEscrow: e.target.checked })}
-                      className="accent-[var(--vt-color-orange-500,#EF5F18)] rounded"
-                    />
-                    Email
-                  </label>
-                  <label className="flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.smsEscrow}
-                      onChange={(e) => setSettings({ ...settings, smsEscrow: e.target.checked })}
-                      className="accent-[var(--vt-color-orange-500,#EF5F18)] rounded"
-                    />
-                    SMS
-                  </label>
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                  <VantagedCheckbox
+                    label="Push"
+                    checked={settings.pushEscrow}
+                    onChange={(val) => setSettings({ ...settings, pushEscrow: val })}
+                  />
+                  <VantagedCheckbox
+                    label="Email"
+                    checked={settings.emailEscrow}
+                    onChange={(val) => setSettings({ ...settings, emailEscrow: val })}
+                  />
+                  <VantagedCheckbox
+                    label="SMS"
+                    checked={settings.smsEscrow}
+                    onChange={(val) => setSettings({ ...settings, smsEscrow: val })}
+                  />
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between">
+              <div className="p-3.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
                 <div>
                   <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] text-xs">
                     Daily Site Progress Digest
@@ -647,15 +628,14 @@ export function OwnerNotificationsPage() {
                     Consolidated 6:00 PM portfolio brief
                   </p>
                 </div>
-                <input
-                  type="checkbox"
+                <VantagedToggle
+                  ariaLabel="Toggle Daily Site Progress Digest"
                   checked={settings.dailyDigest}
-                  onChange={(e) => setSettings({ ...settings, dailyDigest: e.target.checked })}
-                  className="accent-[var(--vt-color-orange-500,#EF5F18)] w-4 h-4 cursor-pointer rounded"
+                  onChange={(val) => setSettings({ ...settings, dailyDigest: val })}
                 />
               </div>
 
-              <div className="p-3 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between">
+              <div className="p-3.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
                 <div>
                   <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] text-xs">
                     Quiet Hours (10:00 PM – 7:00 AM)
@@ -664,11 +644,10 @@ export function OwnerNotificationsPage() {
                     Mute non-urgent notifications at night
                   </p>
                 </div>
-                <input
-                  type="checkbox"
+                <VantagedToggle
+                  ariaLabel="Toggle Quiet Hours"
                   checked={settings.quietHours}
-                  onChange={(e) => setSettings({ ...settings, quietHours: e.target.checked })}
-                  className="accent-[var(--vt-color-orange-500,#EF5F18)] w-4 h-4 cursor-pointer rounded"
+                  onChange={(val) => setSettings({ ...settings, quietHours: val })}
                 />
               </div>
             </div>

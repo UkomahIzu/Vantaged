@@ -1,8 +1,9 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Image,
   Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Switch,
@@ -109,14 +110,40 @@ const INITIAL_NOTIFICATIONS: OwnerMobileNotification[] = [
 
 export function OwnerNotificationsPage() {
   const router = useRouter();
-  const { palette, isDemoMode } = useOwnerMobile();
+  const {
+    palette,
+    isDemoMode,
+    liveNotifications,
+    markNotificationsRead,
+    deleteNotification,
+    notificationPrefs,
+    saveNotificationPrefs,
+    isSyncing,
+    refreshAllData,
+  } = useOwnerMobile();
 
-  const [notifications, setNotifications] = useState<OwnerMobileNotification[]>(
-    isDemoMode ? INITIAL_NOTIFICATIONS : []
-  );
+  const [demoNotifications, setDemoNotifications] =
+    useState<OwnerMobileNotification[]>(INITIAL_NOTIFICATIONS);
+
+  const notifications: OwnerMobileNotification[] = useMemo(() => {
+    if (isDemoMode) return demoNotifications;
+    return liveNotifications.map((n) => ({
+      id: n.id,
+      category:
+        n.category === 'escrow' || n.category === 'receipt'
+          ? 'escrow'
+          : n.category === 'site'
+          ? 'site'
+          : 'inspection',
+      projectTitle: n.projectTitle || 'Vantaged Project',
+      title: n.title,
+      description: n.description,
+      timestamp: n.timestamp || 'Just now',
+      isUnread: Boolean(n.isUnread),
+    }));
+  }, [isDemoMode, demoNotifications, liveNotifications]);
 
   useEffect(() => {
-    setNotifications(isDemoMode ? INITIAL_NOTIFICATIONS : []);
     setSelectedProofPreview(null);
   }, [isDemoMode]);
 
@@ -124,15 +151,11 @@ export function OwnerNotificationsPage() {
   const [selectedProofPreview, setSelectedProofPreview] =
     useState<OwnerMobileNotification | null>(null);
 
-  const [settings, setSettings] = useState({
-    pushMilestones: true,
-    emailMilestones: true,
-    pushEscrow: true,
-    emailEscrow: true,
-    smsEscrow: true,
-    dailyDigest: true,
-    quietHours: true,
-  });
+  const [settings, setSettings] = useState(notificationPrefs);
+
+  useEffect(() => {
+    setSettings(notificationPrefs);
+  }, [notificationPrefs]);
 
   const unreadCount = useMemo(
     () => notifications.filter((n) => n.isUnread).length,
@@ -140,17 +163,29 @@ export function OwnerNotificationsPage() {
   );
 
   const handleMarkAllAsRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, isUnread: false })));
+    if (isDemoMode) {
+      setDemoNotifications((prev) => prev.map((n) => ({ ...n, isUnread: false })));
+    } else {
+      markNotificationsRead();
+    }
   };
 
   const handleMarkSingleAsRead = (id: string) => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, isUnread: false } : n))
-    );
+    if (isDemoMode) {
+      setDemoNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, isUnread: false } : n))
+      );
+    } else {
+      markNotificationsRead([id]);
+    }
   };
 
   const handleDelete = (id: string) => {
-    setNotifications((prev) => prev.filter((n) => n.id !== id));
+    if (isDemoMode) {
+      setDemoNotifications((prev) => prev.filter((n) => n.id !== id));
+    } else {
+      deleteNotification(id);
+    }
   };
 
   return (
@@ -158,7 +193,14 @@ export function OwnerNotificationsPage() {
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}>
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isSyncing}
+            onRefresh={() => refreshAllData()}
+            tintColor={palette.brandOrange}
+          />
+        }>
         {/* Header Row (Matching Web OwnerNotificationsPage) */}
         <View style={styles.headerBlock}>
           <Text style={[styles.title, fontStyle('extrabold'), { color: palette.textPrimary }]}>
@@ -496,7 +538,12 @@ export function OwnerNotificationsPage() {
                 </Text>
               </Pressable>
               <Pressable
-                onPress={() => setIsSettingsModalOpen(false)}
+                onPress={async () => {
+                  if (!isDemoMode) {
+                    await saveNotificationPrefs(settings);
+                  }
+                  setIsSettingsModalOpen(false);
+                }}
                 style={[styles.primaryBtn, { backgroundColor: palette.brandOrange }]}>
                 <Text style={[styles.primaryBtnText, fontStyle('bold')]}>
                   Save Preferences

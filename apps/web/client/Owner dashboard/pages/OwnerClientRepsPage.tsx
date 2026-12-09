@@ -608,15 +608,15 @@ export function OwnerClientRepsPage() {
   const openPermissionsPage = (rep: ClientRepItem) => {
     setManagingPermissionsRep(rep);
     setSelectedRep(null);
-    setPermViewProgress(rep.permissions?.viewProgress ?? true);
-    setPermApproveStages(rep.permissions?.approveStages ?? (rep.permissions as any)?.approveRejectStages ?? true);
+    setPermViewProgress(rep.permissions?.viewProgress ?? false);
+    setPermApproveStages(rep.permissions?.approveStages ?? (rep.permissions as any)?.approveRejectStages ?? false);
     setPermManagePayments(rep.permissions?.managePayments ?? false);
-    setPermChangeRequests(rep.permissions?.changeRequests ?? (rep.permissions as any)?.suggestChanges ?? true);
-    setPermMessageContractor(rep.permissions?.messageContractor ?? true);
+    setPermChangeRequests(rep.permissions?.changeRequests ?? (rep.permissions as any)?.suggestChanges ?? false);
+    setPermMessageContractor(rep.permissions?.messageContractor ?? false);
     setPermManageShareLinks(rep.permissions?.manageShareLinks ?? false);
     setPermInvitePeople(rep.permissions?.invitePeople ?? false);
-    setEscrowLimit(rep.permissions?.maxEscrowLimit ?? 25);
-    setChangeLimit(rep.permissions?.maxChangeLimit ?? 10);
+    setEscrowLimit(rep.permissions?.maxEscrowLimit ?? 0);
+    setChangeLimit(rep.permissions?.maxChangeLimit ?? 0);
     setSaveSuccessNotice(false);
   };
 
@@ -764,11 +764,11 @@ export function OwnerClientRepsPage() {
         },
       ],
       permissions: {
-        viewProgress: true,
-        approveStages: true,
+        viewProgress: false,
+        approveStages: false,
         managePayments: false,
-        changeRequests: true,
-        messageContractor: true,
+        changeRequests: false,
+        messageContractor: false,
         manageShareLinks: false,
         invitePeople: false,
       },

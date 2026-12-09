@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { fontStyle, useOwnerMobile } from '../context/OwnerMobileContext';
 import { SiteWeatherModal } from '../components/OwnerHomeModals';
@@ -13,7 +13,7 @@ import {
 } from '../components/OwnerHomeSections';
 
 export function OwnerDashboardHomePage() {
-  const { isDemoMode, palette } = useOwnerMobile();
+  const { isDemoMode, palette, isSyncing, refreshAllData } = useOwnerMobile();
   const [isWeatherOpen, setIsWeatherOpen] = useState(false);
 
   return (
@@ -22,7 +22,14 @@ export function OwnerDashboardHomePage() {
         style={styles.scroll}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled">
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={isSyncing}
+            onRefresh={() => refreshAllData()}
+            tintColor={palette.brandOrange}
+          />
+        }>
         {/* Global Search Bar */}
         <OwnerSearchBar />
 

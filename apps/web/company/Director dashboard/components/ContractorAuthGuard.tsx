@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   AUTH_CHANGE_EVENT,
@@ -18,6 +18,7 @@ export function ContractorAuthGuard({ children }: { children: React.ReactNode })
   const [status, setStatus] = useState<"checking" | "authenticated" | "redirecting">(
     isLoginRoute ? "authenticated" : "checking"
   );
+  const lastHydrateRef = useRef<number>(0);
 
   useEffect(() => {
     if (isLoginRoute) {
@@ -25,7 +26,15 @@ export function ContractorAuthGuard({ children }: { children: React.ReactNode })
       return;
     }
 
-    const verify = async () => {
+    const hydrateThrottled = async (force = false) => {
+      if (typeof document !== "undefined" && document.hidden && !force) return;
+      const now = Date.now();
+      if (!force && now - lastHydrateRef.current < 15_000) return;
+      lastHydrateRef.current = now;
+      await hydrateContractorPortalFromBackend();
+    };
+
+    const verify = async (forceHydrate = true) => {
       const session = getContractorSession();
       if (!session) {
         setStatus("redirecting");
@@ -42,19 +51,38 @@ export function ContractorAuthGuard({ children }: { children: React.ReactNode })
       }
 
       setStatus("authenticated");
-      await hydrateContractorPortalFromBackend();
+      await hydrateThrottled(forceHydrate);
     };
 
-    verify();
-    const interval = setInterval(verify, 5000);
-    window.addEventListener(AUTH_CHANGE_EVENT, verify);
-    window.addEventListener("storage", verify);
-    window.addEventListener("focus", verify);
+    verify(true);
+
+    // Gentle 30s background sync only while tab is visible
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (getContractorSession()) verify(false);
+    }, 30_000);
+
+    const onFocus = () => {
+      if (getContractorSession()) hydrateThrottled(false);
+    };
+
+    const onAuthChange = () => verify(true);
+
+    // Only react to storage changes for the contractor auth key (prevents cross-tab ping-pong!)
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key.includes("vantaged_contractor_session")) {
+        verify(true);
+      }
+    };
+
+    window.addEventListener(AUTH_CHANGE_EVENT, onAuthChange);
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", onFocus);
     return () => {
       clearInterval(interval);
-      window.removeEventListener(AUTH_CHANGE_EVENT, verify);
-      window.removeEventListener("storage", verify);
-      window.removeEventListener("focus", verify);
+      window.removeEventListener(AUTH_CHANGE_EVENT, onAuthChange);
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", onFocus);
     };
   }, [isLoginRoute, router]);
 

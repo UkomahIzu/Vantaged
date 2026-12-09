@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { useOwnerSubscription } from "../hooks/useOwnerSubscription";
-import { signOutOwner } from "../../../shared/vantagedAuth";
+import { getActiveProjects } from "../pages/projects dashboard/projectStore";
+import { getOwnerSession, signOutOwner } from "../../../shared/vantagedAuth";
 
 interface OwnerProfileModalProps {
   isOpen: boolean;
@@ -13,60 +15,80 @@ interface OwnerProfileModalProps {
   activeProjectsCount?: number;
 }
 
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "OW";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
 export function OwnerProfileModal({
   isOpen,
   onClose,
-  activeProjectsCount = 0,
+  activeProjectsCount,
 }: OwnerProfileModalProps) {
   const router = useRouter();
   const currentUser = useCurrentUser();
-  const subscription = useOwnerSubscription(activeProjectsCount);
+  const [resolvedProjectsCount, setResolvedProjectsCount] = useState<number>(
+    activeProjectsCount ?? 0
+  );
+  const subscription = useOwnerSubscription(resolvedProjectsCount);
 
-  // Form states
   const [fullName, setFullName] = useState(currentUser.fullName);
   const [email, setEmail] = useState(currentUser.email);
-  const [phone, setPhone] = useState("+234 803 456 7890");
-  const [stateRegion, setStateRegion] = useState("Lagos State (Ikoyi / Lekki Corridor)");
-  const [entityName, setEntityName] = useState("Robinson Prime Holdings Ltd");
+  const [phone, setPhone] = useState("");
+  const [stateRegion, setStateRegion] = useState("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const storedName = localStorage.getItem("vantaged_user_name") || localStorage.getItem("vantaged_fullName");
-      const storedEmail = localStorage.getItem("vantaged_user_email") || localStorage.getItem("vantaged_email");
-      const storedPhone = localStorage.getItem("vantaged_user_phone");
-      const storedState = localStorage.getItem("vantaged_owner_state");
-      const storedEntity = localStorage.getItem("vantaged_owner_entity");
+    if (!isOpen || typeof window === "undefined") return;
+    const session = getOwnerSession();
+    const storedName =
+      session?.fullName ||
+      localStorage.getItem("vantaged_user_name") ||
+      localStorage.getItem("vantaged_fullName") ||
+      currentUser.fullName;
+    const storedEmail =
+      session?.email ||
+      localStorage.getItem("vantaged_user_email") ||
+      localStorage.getItem("vantaged_email") ||
+      currentUser.email;
+    const storedPhone = session?.phone || localStorage.getItem("vantaged_user_phone") || "";
+    const storedState = localStorage.getItem("vantaged_owner_state") || "";
 
-      if (storedName) setFullName(storedName);
-      if (storedEmail) setEmail(storedEmail);
-      if (storedPhone) setPhone(storedPhone);
-      if (storedState) setStateRegion(storedState);
-      if (storedEntity) setEntityName(storedEntity);
+    setFullName(storedName);
+    setEmail(storedEmail);
+    setPhone(storedPhone);
+    setStateRegion(storedState);
+    setIsEditing(false);
+
+    if (typeof activeProjectsCount === "number" && activeProjectsCount > 0) {
+      setResolvedProjectsCount(activeProjectsCount);
+    } else {
+      setResolvedProjectsCount(getActiveProjects().length);
     }
-  }, [isOpen, currentUser]);
+  }, [isOpen, currentUser, activeProjectsCount]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    setTimeout(() => setToastMessage(null), 2800);
   };
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
     if (typeof window !== "undefined") {
-      localStorage.setItem("vantaged_user_name", fullName);
-      localStorage.setItem("vantaged_fullName", fullName);
-      localStorage.setItem("vantaged_user_email", email);
-      localStorage.setItem("vantaged_email", email);
-      localStorage.setItem("vantaged_user_phone", phone);
-      localStorage.setItem("vantaged_owner_state", stateRegion);
-      localStorage.setItem("vantaged_owner_entity", entityName);
+      localStorage.setItem("vantaged_user_name", fullName.trim());
+      localStorage.setItem("vantaged_fullName", fullName.trim());
+      localStorage.setItem("vantaged_user_email", email.trim());
+      localStorage.setItem("vantaged_email", email.trim());
+      localStorage.setItem("vantaged_user_phone", phone.trim());
+      localStorage.setItem("vantaged_owner_state", stateRegion.trim());
       window.dispatchEvent(new Event("storage"));
       window.dispatchEvent(new Event("vantaged_storage_update"));
     }
     setIsEditing(false);
-    showToast("Profile details updated successfully!");
+    showToast("Profile updated");
   };
 
   const handleLogout = () => {
@@ -75,120 +97,127 @@ export function OwnerProfileModal({
     router.replace("/login");
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === "undefined") return null;
 
-  return (
+  const usagePercent =
+    subscription.totalSlots > 0
+      ? Math.min(100, Math.round((resolvedProjectsCount / subscription.totalSlots) * 100))
+      : 0;
+  const remainingSlots = Math.max(0, subscription.totalSlots - resolvedProjectsCount);
+
+  return createPortal(
     <div
+      role="dialog"
+      aria-modal="true"
+      onClick={onClose}
       style={{ fontFamily: "'Outfit', var(--vt-font-sans), sans-serif" }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/40 backdrop-blur-xs font-sans select-none animate-in fade-in-50 duration-150"
+      className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-5 bg-black/50 backdrop-blur-xs font-sans select-none animate-in fade-in duration-150"
     >
-      <div className="bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] shadow-2xl max-w-xl w-full max-h-[92vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150">
-        {/* Toast Notification */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative bg-white rounded-3xl border border-[#E2E0EC] shadow-[0_24px_70px_-15px_rgba(23,15,66,0.38)] max-w-[480px] w-full max-h-[88vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150"
+      >
+        {/* Floating Save Toast */}
         {toastMessage && (
-          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-60 bg-[var(--vt-color-indigo-900,#261A66)] text-white px-4 py-2 rounded-xl text-xs font-bold shadow-xl border border-[var(--vt-color-indigo-700,#43379A)] flex items-center gap-2">
-            <span className="text-emerald-400">✓</span>
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-[#170F42] text-white px-3.5 py-1.5 rounded-full text-[11px] font-bold shadow-xl border border-white/15 flex items-center gap-1.5">
+            <svg className="w-3.5 h-3.5 text-[#34D399]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
             <span>{toastMessage}</span>
           </div>
         )}
 
-        {/* Modal Header */}
-        <div className="p-5 border-b border-[var(--vt-color-neutral-100,#EFEEF5)] flex items-start justify-between gap-4 bg-[var(--vt-color-neutral-50,#F7F7FA)]">
-          <div className="flex items-center gap-3.5">
-            <div className="relative">
-              <img
-                src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&h=120&fit=crop&crop=faces"
-                alt={fullName}
-                className="w-13 h-13 rounded-full object-cover border-2 border-white shadow-sm"
-              />
-              <span
-                className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-[var(--vt-color-green-500,#2E9E57)] ring-2 ring-white"
-                title="Active Session"
-              />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 mb-0.5">
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-[var(--vt-color-orange-50,#FFF4EE)] text-[var(--vt-color-orange-700,#B33C08)] border border-[var(--vt-color-orange-200,#FDCAA9)]">
-                  PROPERTY OWNER
-                </span>
-                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                  NIN Verified
-                </span>
-              </div>
-              <h2 className="text-lg sm:text-xl font-extrabold text-[var(--vt-color-indigo-900,#261A66)] tracking-tight">
-                {fullName}
-              </h2>
-              <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)] font-sans">
-                {email}
-              </p>
-            </div>
-          </div>
+        {/* ── Deep Indigo Identity Hero ── */}
+        <div className="relative px-5 pt-5 pb-5 bg-gradient-to-br from-[#170F42] via-[#261A66] to-[#342480] text-white shrink-0 overflow-hidden">
+          <div className="pointer-events-none absolute -top-14 -right-14 w-44 h-44 rounded-full bg-[#EF5F18]/25 blur-3xl" />
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-8 h-8 rounded-md hover:bg-[var(--vt-color-neutral-200,#E2E0EC)] text-[var(--vt-color-neutral-600,#5E5A7D)] flex items-center justify-center text-sm font-bold cursor-pointer transition-colors"
-          >
-            ✕
-          </button>
+          <div className="relative z-10 flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="relative w-13 h-13 rounded-2xl bg-white/12 border border-white/20 flex items-center justify-center text-base font-extrabold text-white shrink-0 shadow-inner">
+                {getInitials(fullName)}
+                <span
+                  className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#2BB259] border-2 border-[#261A66]"
+                  title="Active Session"
+                />
+              </div>
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                  <span className="px-2 py-0.5 rounded-md bg-[#EF5F18] text-white text-[9.5px] font-extrabold uppercase tracking-wider">
+                    Property Owner
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#2BB259]/20 border border-[#2BB259]/40 text-[#86EFAC] text-[10px] font-bold">
+                    <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8">
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                    Verified
+                  </span>
+                </div>
+                <h2 className="text-lg font-extrabold text-white tracking-tight truncate leading-snug">
+                  {fullName}
+                </h2>
+                <p className="text-xs text-white/75 truncate">{email}</p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              title="Close"
+              className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            >
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
         </div>
 
-        {/* Modal Scrollable Body */}
-        <div className="p-5 overflow-y-auto space-y-4 text-xs text-[var(--vt-color-text-default,#261A66)]">
-          {/* Subscription & Capacity Card */}
-          <div className="p-4 rounded-xl border border-[var(--vt-color-orange-200,#FDCAA9)] bg-[var(--vt-color-orange-50,#FFF4EE)]/50 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
+        {/* ── Scrollable Body ── */}
+        <div className="p-5 overflow-y-auto space-y-4 text-xs text-[#261A66] flex-1 bg-[#FAFAFD]">
+          {/* 1. Plan & Project Capacity Card */}
+          <div className="p-4 rounded-2xl bg-white border border-[#E2E0EC] shadow-2xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
               <div>
-                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[var(--vt-color-orange-700,#B33C08)]">
-                  Subscription & Capacity
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#EF5F18]">
+                  Active Plan
                 </span>
-                <h3 className="text-sm font-extrabold text-[var(--vt-color-indigo-900,#261A66)] mt-0.5">
+                <h3 className="text-sm font-extrabold text-[#261A66] mt-0.5">
                   {subscription.tierName}
                 </h3>
               </div>
-              <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-white border border-[var(--vt-color-orange-300,#FBA674)] text-[var(--vt-color-orange-700,#B33C08)] shadow-2xs">
-                {subscription.priceMonthlyUSD === "$0" ? "Free Forever" : `${subscription.priceMonthlyUSD} / mo`}
+              <span className="px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-[#FFF4EE] border border-[#FDCAA9] text-[#B33C08] tabular-nums">
+                {subscription.priceMonthlyNGN === "₦0"
+                  ? "Free Tier"
+                  : `${subscription.priceMonthlyNGN} / mo`}
               </span>
             </div>
 
-            {/* Capacity Progress Bar */}
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)]">
-                <span>Active Project Slots:</span>
-                <span className="font-mono text-[var(--vt-color-orange-600,#D84C0B)]">
-                  {activeProjectsCount} of {subscription.totalSlots} Slots Used
+              <div className="flex items-center justify-between text-[11.5px] font-bold">
+                <span className="text-[#5E5A7D]">Project Slot Capacity</span>
+                <span className="text-[#261A66] tabular-nums">
+                  {resolvedProjectsCount} of {subscription.totalSlots} used
                 </span>
               </div>
-              <div className="w-full h-2 rounded-full bg-white border border-[var(--vt-color-orange-200,#FDCAA9)] overflow-hidden">
+              <div className="w-full h-2 rounded-full bg-[#EFEEF5] overflow-hidden">
                 <div
                   className={`h-full rounded-full transition-all duration-300 ${
-                    activeProjectsCount >= subscription.totalSlots
-                      ? "bg-[var(--vt-color-orange-500,#EF5F18)]"
-                      : "bg-emerald-500"
+                    resolvedProjectsCount >= subscription.totalSlots
+                      ? "bg-[#EF5F18]"
+                      : "bg-[#248246]"
                   }`}
-                  style={{
-                    width: `${Math.min(100, subscription.totalSlots > 0 ? (activeProjectsCount / subscription.totalSlots) * 100 : 0)}%`,
-                  }}
+                  style={{ width: `${usagePercent}%` }}
                 />
               </div>
-              <p className="text-[11px] text-[var(--vt-color-neutral-600,#5E5A7D)] leading-relaxed">
-                {subscription.tierId === "owner-private" ? (
-                  <>
-                    The <strong>Private Owner</strong> starter tier includes <strong>1 active project</strong> at a time with 100% bank escrow custody and daily site visual telemetry.
-                  </>
-                ) : (
-                  <>
-                    Your <strong>{subscription.tierName}</strong> plan supports up to <strong>{subscription.totalSlots} concurrent active projects</strong>.
-                  </>
-                )}
-              </p>
             </div>
 
-            <div className="pt-2 border-t border-[var(--vt-color-orange-200,#FDCAA9)]/60 flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-[var(--vt-color-orange-800,#8F320D)]">
-                {activeProjectsCount >= subscription.totalSlots
-                  ? "At slot capacity limit"
-                  : `${subscription.totalSlots - activeProjectsCount} slot available to start new build`}
+            <div className="pt-2.5 border-t border-[#EFEEF5] flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[#7C7894]">
+                {remainingSlots === 0
+                  ? "At full slot capacity"
+                  : `${remainingSlots} open slot${remainingSlots === 1 ? "" : "s"} available`}
               </span>
               <button
                 type="button"
@@ -196,200 +225,191 @@ export function OwnerProfileModal({
                   onClose();
                   router.push("/owner/settings?tab=subscription");
                 }}
-                className="px-3 py-1.5 rounded-md bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold transition-all shadow-2xs cursor-pointer flex items-center gap-1"
+                className="h-7.5 px-3 rounded-lg bg-[#FFF4EE] hover:bg-[#FFE4D1] border border-[#FDCAA9] text-[#B33C08] text-[11px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1"
               >
-                <span>Upgrade / Add Slots</span>
-                <span>&rarr;</span>
+                <span>Manage Plan</span>
+                <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
               </button>
             </div>
           </div>
 
-          {/* Profile Details (View or Edit mode) */}
-          <div className="p-4 rounded-xl border border-[var(--vt-color-border-default,#E2E0EC)] bg-white space-y-3">
-            <div className="flex items-center justify-between border-b border-[var(--vt-color-neutral-100,#EFEEF5)] pb-2.5">
-              <h3 className="font-bold text-xs uppercase tracking-wider font-mono text-[var(--vt-color-indigo-900,#261A66)]">
-                Owner Identity & Contact
+          {/* 2. Identity & Contact Details */}
+          <div className="p-4 rounded-2xl bg-white border border-[#E2E0EC] shadow-2xs space-y-3">
+            <div className="flex items-center justify-between border-b border-[#EFEEF5] pb-2.5">
+              <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-[#5E5A7D]">
+                Account Details
               </h3>
               <button
                 type="button"
                 onClick={() => setIsEditing(!isEditing)}
-                className="text-xs font-bold text-[var(--vt-color-orange-600,#D84C0B)] hover:underline cursor-pointer"
+                className="text-[11.5px] font-bold text-[#EF5F18] hover:text-[#D84C0B] cursor-pointer"
               >
-                {isEditing ? "Cancel" : "Edit Details"}
+                {isEditing ? "Cancel" : "Edit"}
               </button>
             </div>
 
             {isEditing ? (
-              <form onSubmit={handleSaveProfile} className="space-y-3 pt-1">
+              <form onSubmit={handleSaveProfile} className="space-y-3">
                 <div>
-                  <label className="block text-[11px] font-bold text-[var(--vt-color-neutral-600,#5E5A7D)] mb-1">
-                    Full Legal Name
+                  <label className="block text-[10.5px] font-bold text-[#5E5A7D] mb-1">
+                    Full Name
                   </label>
                   <input
                     type="text"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    className="w-full h-9 px-3 rounded-lg border border-[var(--vt-color-border-default,#E2E0EC)] focus:border-[var(--vt-color-orange-500,#EF5F18)] outline-none text-xs text-[var(--vt-color-indigo-900,#261A66)] font-semibold"
                     required
+                    className="w-full h-9 px-3 rounded-xl bg-[#F7F7FA] border border-[#E2E0EC] focus:border-[#EF5F18] focus:bg-white outline-none text-xs font-semibold text-[#261A66]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold text-[var(--vt-color-neutral-600,#5E5A7D)] mb-1">
+                  <label className="block text-[10.5px] font-bold text-[#5E5A7D] mb-1">
                     Email Address
                   </label>
                   <input
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    className="w-full h-9 px-3 rounded-lg border border-[var(--vt-color-border-default,#E2E0EC)] focus:border-[var(--vt-color-orange-500,#EF5F18)] outline-none text-xs text-[var(--vt-color-indigo-900,#261A66)] font-semibold"
                     required
+                    className="w-full h-9 px-3 rounded-xl bg-[#F7F7FA] border border-[#E2E0EC] focus:border-[#EF5F18] focus:bg-white outline-none text-xs font-semibold text-[#261A66]"
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-[11px] font-bold text-[var(--vt-color-neutral-600,#5E5A7D)] mb-1">
-                      Phone Number (WhatsApp)
+                    <label className="block text-[10.5px] font-bold text-[#5E5A7D] mb-1">
+                      Phone / WhatsApp
                     </label>
                     <input
                       type="text"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      className="w-full h-9 px-3 rounded-lg border border-[var(--vt-color-border-default,#E2E0EC)] focus:border-[var(--vt-color-orange-500,#EF5F18)] outline-none text-xs text-[var(--vt-color-indigo-900,#261A66)] font-semibold"
+                      placeholder="+234 800 000 0000"
+                      className="w-full h-9 px-3 rounded-xl bg-[#F7F7FA] border border-[#E2E0EC] focus:border-[#EF5F18] focus:bg-white outline-none text-xs font-semibold text-[#261A66]"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-[var(--vt-color-neutral-600,#5E5A7D)] mb-1">
-                      Primary Location / State
+                    <label className="block text-[10.5px] font-bold text-[#5E5A7D] mb-1">
+                      Location / State
                     </label>
                     <input
                       type="text"
                       value={stateRegion}
                       onChange={(e) => setStateRegion(e.target.value)}
-                      className="w-full h-9 px-3 rounded-lg border border-[var(--vt-color-border-default,#E2E0EC)] focus:border-[var(--vt-color-orange-500,#EF5F18)] outline-none text-xs text-[var(--vt-color-indigo-900,#261A66)] font-semibold"
+                      placeholder="e.g. Lagos, Nigeria"
+                      className="w-full h-9 px-3 rounded-xl bg-[#F7F7FA] border border-[#E2E0EC] focus:border-[#EF5F18] focus:bg-white outline-none text-xs font-semibold text-[#261A66]"
                     />
                   </div>
                 </div>
 
-                <div className="pt-2 flex justify-end">
+                <div className="pt-1 flex justify-end">
                   <button
                     type="submit"
-                    className="h-9 px-4 rounded-md bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold transition-all shadow-2xs cursor-pointer"
+                    className="h-8.5 px-4 rounded-xl bg-[#EF5F18] hover:bg-[#D84C0B] text-white text-xs font-bold transition-colors cursor-pointer shadow-xs"
                   >
                     Save Changes
                   </button>
                 </div>
               </form>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div>
-                  <span className="text-[10px] text-[var(--vt-color-neutral-400,#A3A0B8)] uppercase font-mono">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#9A96B0] block">
                     Full Name
                   </span>
-                  <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] mt-0.5">
-                    {fullName}
-                  </p>
+                  <p className="font-bold text-[#261A66] mt-0.5 truncate">{fullName}</p>
                 </div>
-                <div>
-                  <span className="text-[10px] text-[var(--vt-color-neutral-400,#A3A0B8)] uppercase font-mono">
-                    Email Address
+                <div className="min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#9A96B0] block">
+                    Email
                   </span>
-                  <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] mt-0.5 truncate">
-                    {email}
-                  </p>
+                  <p className="font-bold text-[#261A66] mt-0.5 truncate">{email}</p>
                 </div>
-                <div>
-                  <span className="text-[10px] text-[var(--vt-color-neutral-400,#A3A0B8)] uppercase font-mono">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#9A96B0] block">
                     Phone / WhatsApp
                   </span>
-                  <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] mt-0.5">
-                    {phone}
+                  <p className="font-bold text-[#261A66] mt-0.5 truncate">
+                    {phone || "Not added yet"}
                   </p>
                 </div>
-                <div>
-                  <span className="text-[10px] text-[var(--vt-color-neutral-400,#A3A0B8)] uppercase font-mono">
-                    State / Region
+                <div className="min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#9A96B0] block">
+                    Location
                   </span>
-                  <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] mt-0.5">
-                    {stateRegion}
+                  <p className="font-bold text-[#261A66] mt-0.5 truncate">
+                    {stateRegion || "Not specified"}
                   </p>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Escrow Settlement Banking */}
-          <div className="p-4 rounded-xl border border-[var(--vt-color-border-default,#E2E0EC)] bg-white space-y-2.5">
-            <h3 className="font-bold text-xs uppercase tracking-wider font-mono text-[var(--vt-color-indigo-900,#261A66)] border-b border-[var(--vt-color-neutral-100,#EFEEF5)] pb-2">
-              Escrow Custody & Banking
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <span className="text-[10px] text-[var(--vt-color-neutral-400,#A3A0B8)] uppercase font-mono">
-                  Settlement Bank
-                </span>
-                <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] mt-0.5">
-                  Guaranty Trust Bank (GTBank)
-                </p>
-                <p className="font-mono text-[11px] text-[var(--vt-color-orange-600,#D84C0B)] font-bold">
-                  •••• •••• 4912
-                </p>
+          {/* 3. Quick Account Links */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <Link
+              href="/owner/settings?tab=security"
+              onClick={onClose}
+              className="p-3 rounded-2xl bg-white hover:bg-[#FFF4EE]/60 border border-[#E2E0EC] hover:border-[#FDCAA9] flex items-center gap-2.5 transition-all"
+            >
+              <div className="w-8 h-8 rounded-xl bg-[#F4F3FC] text-[#43379A] flex items-center justify-center shrink-0">
+                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                </svg>
               </div>
-              <div>
-                <span className="text-[10px] text-[var(--vt-color-neutral-400,#A3A0B8)] uppercase font-mono">
-                  Sign-Off Security
-                </span>
-                <p className="font-bold text-emerald-700 mt-0.5 flex items-center gap-1">
-                  <span>✓ 2FA Biometric &amp; SMS Pin Active</span>
-                </p>
-                <p className="text-[11px] text-[var(--vt-color-neutral-500,#7C7894)] mt-0.5">
-                  Funds released only upon explicit milestone sign-off
-                </p>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[#261A66] truncate">Security</p>
+                <p className="text-[10px] text-[#7C7894] truncate">Password &amp; 2FA</p>
               </div>
-            </div>
+            </Link>
+
+            <Link
+              href="/owner/settings"
+              onClick={onClose}
+              className="p-3 rounded-2xl bg-white hover:bg-[#FFF4EE]/60 border border-[#E2E0EC] hover:border-[#FDCAA9] flex items-center gap-2.5 transition-all"
+            >
+              <div className="w-8 h-8 rounded-xl bg-[#FFF4EE] text-[#D84C0B] flex items-center justify-center shrink-0">
+                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                </svg>
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[#261A66] truncate">Settings</p>
+                <p className="text-[10px] text-[#7C7894] truncate">Full preferences</p>
+              </div>
+            </Link>
           </div>
         </div>
 
-        {/* Modal Actions Footer */}
-        <div className="p-4 border-t border-[var(--vt-color-neutral-100,#EFEEF5)] bg-[var(--vt-color-neutral-50,#F7F7FA)] flex items-center justify-between gap-3">
-          <Link
-            href="/owner/settings"
-            onClick={onClose}
-            className="text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)] hover:text-[var(--vt-color-orange-600,#D84C0B)] flex items-center gap-1.5 transition-colors"
+        {/* ── Footer Actions ── */}
+        <div className="px-5 py-3.5 border-t border-[#EFEEF5] bg-white flex items-center justify-between gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="h-9 px-3.5 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 hover:border-rose-300 text-rose-600 text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
           >
-            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-              <circle cx="12" cy="12" r="3" />
+            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+              <polyline points="16 17 21 12 16 7" />
+              <line x1="21" y1="12" x2="9" y2="12" />
             </svg>
-            <span>Open Full Settings</span>
-          </Link>
+            <span>Log Out</span>
+          </button>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="h-9 px-3.5 rounded-md bg-white border border-rose-200 hover:bg-rose-50 hover:border-rose-300 text-rose-600 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
-            >
-              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                <polyline points="16 17 21 12 16 7" />
-                <line x1="21" y1="12" x2="9" y2="12" />
-              </svg>
-              <span>Log Out</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-9 px-4 rounded-md bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold transition-all shadow-2xs cursor-pointer"
-            >
-              Done
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-9 px-5 rounded-xl bg-[#261A66] hover:bg-[#1A114A] text-white text-xs font-bold transition-colors cursor-pointer"
+          >
+            Done
+          </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
-

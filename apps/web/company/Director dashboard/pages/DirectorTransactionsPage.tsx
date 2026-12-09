@@ -281,9 +281,9 @@ function readLiveProjectFinancials(): {
         slaLabel: tr.confirmDeadline,
         notes:
           tr.status === "Awaiting Your Confirmation"
-            ? "Owner released milestone funds. Confirm receipt in your corporate bank account within 3 days."
+            ? `Owner released milestone funds (${formatNairaShort(tr.grossAmount)} gross · Vantaged Escrow Fee & retention applied). Confirm receipt in your corporate bank account within 3 days.`
             : tr.status === "Receipt Confirmed"
-            ? `Confirmed payout (${formatNairaShort(tr.retainageAmount)} 5% retention held for handover).`
+            ? `Confirmed net payout (${formatNairaShort(tr.netPayout)} settled; ${formatNairaShort(tr.retainageAmount)} 5% retention held for handover).`
             : "Milestone tranche funded by Property Owner and held safely in Vantaged escrow.",
       });
 

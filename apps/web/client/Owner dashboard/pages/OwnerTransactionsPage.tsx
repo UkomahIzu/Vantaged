@@ -7,10 +7,18 @@ import { SidebarNav } from "../components/SidebarNav";
 import { HeaderBar } from "../components/HeaderBar";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
 import { VantagedSelect } from "../components/VantagedSelect";
+import { VantagedTooltip } from "../../../shared/VantagedTooltip";
 import { DownloadPaymentSummaryModal } from "../components/DownloadPaymentSummaryModal";
 import { openPrintStatementWindow } from "../components/paymentSummaryGenerator";
 import { useDemoMode } from "../hooks/useDemoMode";
 import { useOwnerSubscription } from "../hooks/useOwnerSubscription";
+import { getActiveProjects } from "./projects dashboard/projectStore";
+import { getOwnerScopedKey, getOwnerSession } from "../../../shared/vantagedAuth";
+import {
+  CONTRACTOR_SYNC_EVENT,
+  SHARED_SYNC_EVENT,
+  normalizeCanonicalProjectId,
+} from "../../../shared/vantagedSyncBridge";
 
 export interface TransactionItem {
   id: string;
@@ -346,19 +354,470 @@ function formatNaira(num: number): string {
   return `₦${num.toLocaleString("en-NG")}`;
 }
 
+function parseNairaNumber(val?: string | number | null): number {
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  if (!val) return 0;
+  const str = String(val).replace(/,/g, "").trim();
+  const match = str.match(/([\d.]+)\s*([MBK])?/i);
+  if (!match) return 0;
+  const num = parseFloat(match[1]);
+  if (!Number.isFinite(num)) return 0;
+  const suffix = (match[2] || "").toUpperCase();
+  if (suffix === "B") return Math.round(num * 1_000_000_000);
+  if (suffix === "M") return Math.round(num * 1_000_000);
+  if (suffix === "K") return Math.round(num * 1_000);
+  return Math.round(num);
+}
+
+interface ForecastMonthBreakdown {
+  milestones: number;
+  pendingVariations: number;
+  inspections: number;
+  subscription: number;
+}
+
+function formatPlanIdLabel(planId?: string | null): string | null {
+  if (!planId) return null;
+  const id = String(planId).toLowerCase();
+  if (id.includes("portfolio")) return "Portfolio Investor";
+  if (id.includes("estate")) return "Estate Developer";
+  if (id.includes("private")) return "Private Owner";
+  return null;
+}
+
+function formatPaymentTitle(sp: any, activeTierName?: string): {
+  title: string;
+  projectLabel: string;
+  recipientLabel: string;
+} {
+  const purpose = String(sp?.purpose || "").toLowerCase();
+  const meta = sp?.metadata || {};
+
+  if (purpose === "owner_plan" || purpose.includes("plan") || purpose.includes("subscription")) {
+    const planName =
+      meta.planName ||
+      formatPlanIdLabel(meta.planId || meta.tierId) ||
+      (Number(sp.amountNaira) >= 150_000
+        ? "Estate Developer"
+        : Number(sp.amountNaira) >= 40_000
+        ? "Portfolio Investor"
+        : activeTierName || "Owner");
+    const cycle = meta.billingCycle ? ` (${String(meta.billingCycle)})` : "";
+    return {
+      title: `${planName} Plan Upgrade${cycle}`,
+      projectLabel: `${planName} Subscription`,
+      recipientLabel: "Vantaged Platform",
+    };
+  }
+
+  if (purpose.includes("slot")) {
+    const count = Number(meta.slotsCount || meta.slotCount || meta.quantity || 1);
+    return {
+      title: `Extra Project Slot Add-on (${count} slot${count === 1 ? "" : "s"})`,
+      projectLabel: "Account Capacity Add-on",
+      recipientLabel: "Vantaged Platform",
+    };
+  }
+
+  if (purpose === "stage_payout") {
+    return {
+      title: meta.stageTitle ? `Stage Payment: ${meta.stageTitle}` : "Milestone Stage Payment",
+      projectLabel: meta.projectTitle || "Building Project",
+      recipientLabel: meta.contractorName || "Verified Builder",
+    };
+  }
+
+  if (purpose.includes("deposit") || purpose.includes("escrow")) {
+    return {
+      title: meta.stageTitle || "Escrow Reserve Deposit",
+      projectLabel: meta.projectTitle || "Project Escrow",
+      recipientLabel: meta.contractorName || "Vantaged Escrow Vault",
+    };
+  }
+
+  if (purpose.includes("inspect")) {
+    return {
+      title: meta.stageTitle || "Independent Site Inspection",
+      projectLabel: meta.projectTitle || "Site Inspection",
+      recipientLabel: meta.inspectorName || "Verified Inspector",
+    };
+  }
+
+  const cleanFallback = purpose
+    ? purpose.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+    : "Verified Payment";
+
+  return {
+    title: meta.stageTitle || cleanFallback,
+    projectLabel: meta.projectTitle || "Vantaged Account",
+    recipientLabel: meta.contractorName || "Vantaged Platform",
+  };
+}
+
+function readLiveOwnerFinancials(serverPayments: any[] = [], activeTierName?: string): {
+  summaries: ProjectFinancialSummary[];
+  txs: TransactionItem[];
+  upcomingForecastBuckets: [ForecastMonthBreakdown, ForecastMonthBreakdown, ForecastMonthBreakdown];
+} {
+  const emptyBuckets: [ForecastMonthBreakdown, ForecastMonthBreakdown, ForecastMonthBreakdown] = [
+    { milestones: 0, pendingVariations: 0, inspections: 0, subscription: 0 },
+    { milestones: 0, pendingVariations: 0, inspections: 0, subscription: 0 },
+    { milestones: 0, pendingVariations: 0, inspections: 0, subscription: 0 },
+  ];
+
+  if (typeof window === "undefined") {
+    return { summaries: [], txs: [], upcomingForecastBuckets: emptyBuckets };
+  }
+
+  const projects = getActiveProjects();
+  const summaries: ProjectFinancialSummary[] = [];
+  const txs: TransactionItem[] = [];
+  const seenRefs = new Set<string>();
+  const now = new Date();
+
+  const resolveMonthBucketIndex = (dateStr?: string | null, fallbackIndex = 0): number => {
+    if (dateStr) {
+      const parsed = new Date(dateStr);
+      if (!isNaN(parsed.getTime())) {
+        const diffMonths =
+          (parsed.getFullYear() - now.getFullYear()) * 12 +
+          (parsed.getMonth() - now.getMonth());
+        if (diffMonths >= 1 && diffMonths <= 3) return diffMonths - 1;
+        if (diffMonths <= 0) return 0;
+      }
+    }
+    return Math.min(2, Math.max(0, fallbackIndex));
+  };
+
+  // Load any owner-logged escrow deposits persisted locally
+  let persistedDeposits: TransactionItem[] = [];
+  try {
+    const rawDeps = localStorage.getItem(getOwnerScopedKey("vantaged_owner_live_deposits"));
+    if (rawDeps) {
+      const parsed = JSON.parse(rawDeps);
+      if (Array.isArray(parsed)) persistedDeposits = parsed;
+    }
+  } catch {}
+
+  for (const proj of projects) {
+    const cid = normalizeCanonicalProjectId(proj.id);
+
+    // Check both raw project id and canonical id keys so no tranche is ever missed
+    let tranches: any[] = [];
+    try {
+      const rawA = localStorage.getItem(`vantaged_tranches_${proj.id}`);
+      const rawB = cid !== proj.id ? localStorage.getItem(`vantaged_tranches_${cid}`) : null;
+      const chosen = rawA || rawB;
+      if (chosen) {
+        const parsed = JSON.parse(chosen);
+        if (Array.isArray(parsed)) tranches = parsed;
+      }
+    } catch {}
+
+    let approvedVariations = 0;
+    try {
+      const rawCr =
+        localStorage.getItem(`vantaged_cr_${proj.id}`) ||
+        (cid !== proj.id ? localStorage.getItem(`vantaged_cr_${cid}`) : null);
+      if (rawCr) {
+        const crs = JSON.parse(rawCr);
+        if (Array.isArray(crs)) {
+          approvedVariations = crs
+            .filter((c) => c.status === "Approved & Signed" || c.status === "Approved")
+            .reduce((sum, c) => sum + (Number(c.costImpact) || 0), 0);
+
+          // Pending extra work / change requests count toward upcoming predicted spend (Month +1)
+          const pendingVarCost = crs
+            .filter(
+              (c) =>
+                (c.status === "Waiting for Your Approval" ||
+                  c.status === "Awaiting Contractor Assessment" ||
+                  c.status === "Waiting for Builder Price") &&
+                Number(c.costImpact) > 0
+            )
+            .reduce((sum, c) => sum + (Number(c.costImpact) || 0), 0);
+          if (pendingVarCost > 0) {
+            emptyBuckets[0].pendingVariations += pendingVarCost;
+          }
+        }
+      }
+    } catch {}
+
+    const tranchesTotal = tranches.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+    const originalBudget = tranchesTotal || parseNairaNumber(proj.escrowAmount) || 0;
+    const currentContractValue = Math.max(0, originalBudget + approvedVariations);
+
+    let disbursedAmount = 0;
+    let inEscrowAmount = 0;
+    let retainageAmount = 0;
+    const upcomingProjectTranches: any[] = [];
+
+    for (const tr of tranches) {
+      const amt = Number(tr.amount) || 0;
+      const st = String(tr.status || "").toLowerCase();
+
+      if (st.includes("scheduled") || st.includes("upcoming")) {
+        upcomingProjectTranches.push(tr);
+        continue;
+      }
+
+      const isPaidToBuilder =
+        st.includes("paid") ||
+        st.includes("released") ||
+        st.includes("confirmed") ||
+        st.includes("completed");
+      const isEscrowHeld =
+        st.includes("held") ||
+        st.includes("escrow") ||
+        st.includes("ready for your approval") ||
+        st.includes("funded") ||
+        st.includes("deposited");
+      const isRetainage = st.includes("retainage") || st.includes("holdback");
+
+      if (isRetainage) {
+        retainageAmount += amt;
+      } else if (isPaidToBuilder) {
+        disbursedAmount += amt;
+        retainageAmount += Math.round(amt * 0.05);
+      } else if (isEscrowHeld) {
+        inEscrowAmount += amt;
+      }
+
+      const mappedStatus: TransactionItem["status"] =
+        st.includes("dispute") || st.includes("issue")
+          ? "Issue Reported"
+          : isPaidToBuilder
+          ? tr.contractorConfirmed
+            ? "Received by Builder"
+            : "Sent – Builder to Confirm"
+          : "Deposited on Vantaged";
+
+      const mappedType: TransactionItem["type"] = isRetainage
+        ? "Final Holdback Released"
+        : isEscrowHeld
+        ? "Deposited on Vantaged"
+        : "Work Payment";
+
+      const refCode =
+        tr.bankSessionId ||
+        tr.reference ||
+        `PAY-${cid.slice(-4).toUpperCase()}-${tr.trancheNumber || 1}`;
+      seenRefs.add(refCode);
+
+      txs.push({
+        id: `live-tx-${cid}-${tr.id || tr.trancheNumber || refCode}`,
+        reference: tr.reference || refCode,
+        bankSessionId: tr.bankSessionId || refCode,
+        projectId: proj.id,
+        projectTitle: proj.title,
+        contractorName: proj.contractor?.name || "Verified Builder",
+        stageNumber: tr.trancheNumber,
+        stageTitle: tr.stageLinked || tr.title || "Milestone Payment",
+        type: mappedType,
+        amount: amt,
+        currency: "NGN",
+        date: tr.paidDate || tr.contractorConfirmedDate || tr.dueDate || "Today",
+        rawDate: tr.paidAt || tr.createdAt || new Date().toISOString(),
+        paymentMethod: "Zenith Bank (Vantaged Escrow)",
+        status: mappedStatus,
+        notes: tr.notes || "Synced live from Vantaged milestone escrow ledger.",
+      });
+    }
+
+    // Place upcoming unpaid tranches into Month +1, +2, +3 sequentially (or by due date if present)
+    upcomingProjectTranches
+      .sort((a, b) => (Number(a.trancheNumber) || 0) - (Number(b.trancheNumber) || 0))
+      .forEach((tr, idx) => {
+        const amt = Number(tr.amount) || 0;
+        if (amt <= 0) return;
+        const bucketIdx = resolveMonthBucketIndex(tr.targetEndDate || tr.dueDate, Math.min(2, idx));
+        emptyBuckets[bucketIdx].milestones += amt;
+      });
+
+    // If a project has a contract value but no tranche rows yet, spread unpaid balance over next 3 months
+    if (tranches.length === 0 && currentContractValue > disbursedAmount + inEscrowAmount) {
+      const remaining = currentContractValue - disbursedAmount - inEscrowAmount;
+      emptyBuckets[0].milestones += Math.round(remaining * 0.4);
+      emptyBuckets[1].milestones += Math.round(remaining * 0.35);
+      emptyBuckets[2].milestones += Math.round(remaining * 0.25);
+    }
+
+    // Add persisted manual deposits for this project
+    const projDeposits = persistedDeposits.filter(
+      (d) => d.projectId === proj.id || d.projectTitle === proj.title
+    );
+    for (const dep of projDeposits) {
+      if (seenRefs.has(dep.reference) || seenRefs.has(dep.bankSessionId)) continue;
+      seenRefs.add(dep.reference);
+      inEscrowAmount += dep.amount;
+      txs.push(dep);
+    }
+
+    // Add backend /api/payments records matching this project that aren't already in tranches
+    const projServerPayments = serverPayments.filter(
+      (sp) =>
+        (sp.status === "SUCCESS" || sp.status === "TRANSFERRED") &&
+        (sp.metadata?.projectId === proj.id ||
+          normalizeCanonicalProjectId(sp.metadata?.projectId || "") === cid ||
+          sp.metadata?.projectTitle === proj.title)
+    );
+    for (const sp of projServerPayments) {
+      const ref = String(sp.reference || sp.id);
+      if (seenRefs.has(ref)) continue;
+      seenRefs.add(ref);
+      const amt = Number(sp.amountNaira || 0);
+      if (amt <= 0) continue;
+      const isDeposit = String(sp.purpose || "").includes("deposit");
+      if (isDeposit) {
+        inEscrowAmount += amt;
+      } else {
+        disbursedAmount += amt;
+      }
+      const dt = sp.verifiedAt || sp.createdAt || new Date().toISOString();
+      const formatted = formatPaymentTitle(sp, activeTierName);
+      txs.push({
+        id: `srv-pay-${sp.id || ref}`,
+        reference: ref,
+        bankSessionId: ref,
+        projectId: proj.id,
+        projectTitle: proj.title,
+        contractorName: proj.contractor?.name || formatted.recipientLabel,
+        stageTitle: formatted.title,
+        type: isDeposit ? "Deposited on Vantaged" : "Work Payment",
+        amount: amt,
+        currency: "NGN",
+        date: new Date(dt).toLocaleDateString("en-NG", {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        }),
+        rawDate: dt,
+        paymentMethod: "Zenith Bank (Vantaged Escrow)",
+        status: isDeposit ? "Deposited on Vantaged" : "Received by Builder",
+        notes:
+          sp.metadata?.platformFeeNaira !== undefined && sp.metadata?.netPayoutNaira !== undefined
+            ? `Gross: ₦${Number(sp.metadata.grossAmountNaira || amt).toLocaleString("en-NG")} · Vantaged Escrow Fee (${sp.metadata.platformFeePercent}%): ₦${Number(sp.metadata.platformFeeNaira).toLocaleString("en-NG")} · Net Sent to Builder: ₦${Number(sp.metadata.netPayoutNaira).toLocaleString("en-NG")} (${ref}).`
+            : `Verified payment (${ref}) via ${sp.channel || "Vantaged Escrow"}.`,
+      });
+    }
+
+    const percentDisbursed =
+      currentContractValue > 0
+        ? Math.min(100, Math.round((disbursedAmount / currentContractValue) * 100))
+        : 0;
+
+    summaries.push({
+      id: proj.id,
+      title: proj.title,
+      contractor: proj.contractor?.name || "Verified Builder",
+      originalBudget,
+      approvedVariations,
+      currentContractValue,
+      disbursedAmount,
+      inEscrowAmount,
+      retainageAmount,
+      percentDisbursed,
+      health: inEscrowAmount > 0 || disbursedAmount > 0 ? "Going Well" : "Payment Coming Up",
+    });
+  }
+
+  // Include scheduled / pending Site Inspection ticket fees in upcoming forecast
+  try {
+    const rawTickets = localStorage.getItem(getOwnerScopedKey("vantaged_inspection_tickets"));
+    if (rawTickets) {
+      const tickets = JSON.parse(rawTickets);
+      if (Array.isArray(tickets)) {
+        for (const t of tickets) {
+          const fee = Number(t.fee) || 0;
+          if (fee <= 0) continue;
+          const st = String(t.status || "").toLowerCase();
+          if (st.includes("cancel") || st.includes("completed") || st.includes("closed")) continue;
+          const bucketIdx = resolveMonthBucketIndex(t.scheduledDate || t.date, 0);
+          emptyBuckets[bucketIdx].inspections += fee;
+        }
+      }
+    }
+  } catch {}
+
+  // Also include any server payments not tied to an active project (e.g. subscription/slot upgrades)
+  for (const sp of serverPayments) {
+    if (sp.status !== "SUCCESS" && sp.status !== "TRANSFERRED") continue;
+    const ref = String(sp.reference || sp.id);
+    if (seenRefs.has(ref)) continue;
+    const amt = Number(sp.amountNaira || 0);
+    if (amt <= 0) continue;
+    seenRefs.add(ref);
+    const dt = sp.verifiedAt || sp.createdAt || new Date().toISOString();
+    const formatted = formatPaymentTitle(sp, activeTierName);
+    const isDeposit = String(sp.purpose || "").includes("deposit");
+    txs.push({
+      id: `srv-pay-other-${sp.id || ref}`,
+      reference: ref,
+      bankSessionId: ref,
+      projectId: sp.metadata?.projectId || "general",
+      projectTitle: formatted.projectLabel,
+      contractorName: formatted.recipientLabel,
+      stageTitle: formatted.title,
+      type: isDeposit ? "Deposited on Vantaged" : "Work Payment",
+      amount: amt,
+      currency: "NGN",
+      date: new Date(dt).toLocaleDateString("en-NG", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      }),
+      rawDate: dt,
+      paymentMethod: "Zenith Bank (Vantaged Escrow)",
+      status: isDeposit ? "Deposited on Vantaged" : "Received by Builder",
+      notes: `${formatted.title} (${ref}).`,
+    });
+  }
+
+  // Sort transactions newest first
+  txs.sort((a, b) => new Date(b.rawDate).getTime() - new Date(a.rawDate).getTime());
+
+  return { summaries, txs, upcomingForecastBuckets: emptyBuckets };
+}
+
 export function OwnerTransactionsPage() {
   const searchParams = useSearchParams();
   const searchParam = searchParams?.get("search");
   const scrollRef = useScrollRestoration<HTMLElement>("owner_transactions");
   const { isDemoMode } = useDemoMode();
   const subscription = useOwnerSubscription();
+  const [serverPayments, setServerPayments] = useState<any[]>([]);
+  const [upcomingForecastBuckets, setUpcomingForecastBuckets] = useState<
+    [ForecastMonthBreakdown, ForecastMonthBreakdown, ForecastMonthBreakdown]
+  >([
+    { milestones: 0, pendingVariations: 0, inspections: 0, subscription: 0 },
+    { milestones: 0, pendingVariations: 0, inspections: 0, subscription: 0 },
+    { milestones: 0, pendingVariations: 0, inspections: 0, subscription: 0 },
+  ]);
+
+  // Pull verified payments from /api/payments in live mode
+  useEffect(() => {
+    if (isDemoMode || typeof window === "undefined") {
+      setServerPayments([]);
+      return;
+    }
+    const session = getOwnerSession();
+    if (!session) return;
+    const qs = new URLSearchParams();
+    if (session.userId) qs.set("ownerId", session.userId);
+    if (session.email) qs.set("email", session.email);
+    fetch(`/api/payments?${qs.toString()}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (json?.success && Array.isArray(json.data)) {
+          setServerPayments(json.data);
+        }
+      })
+      .catch(() => {});
+  }, [isDemoMode]);
 
   const getSourceData = useCallback(() => {
     if (!isDemoMode) {
-      return {
-        summaries: [] as ProjectFinancialSummary[],
-        txs: [] as TransactionItem[],
-      };
+      return readLiveOwnerFinancials(serverPayments, subscription.tierName);
     }
     // If on starter tier ("owner-private"), strictly limit to 1 project!
     if (subscription.tierId === "owner-private") {
@@ -369,6 +828,11 @@ export function OwnerTransactionsPage() {
       return {
         summaries: singleProj,
         txs: singleProjTxs,
+        upcomingForecastBuckets: [
+          { milestones: 0, pendingVariations: 0, inspections: 0, subscription: 0 },
+          { milestones: 0, pendingVariations: 0, inspections: 0, subscription: 0 },
+          { milestones: 0, pendingVariations: 0, inspections: 0, subscription: 0 },
+        ] as [ForecastMonthBreakdown, ForecastMonthBreakdown, ForecastMonthBreakdown],
       };
     }
     const cappedSummaries = INITIAL_PROJECT_SUMMARIES.slice(0, subscription.totalSlots);
@@ -377,8 +841,13 @@ export function OwnerTransactionsPage() {
     return {
       summaries: cappedSummaries,
       txs: cappedTxs,
+      upcomingForecastBuckets: [
+        { milestones: 0, pendingVariations: 0, inspections: 0, subscription: 0 },
+        { milestones: 0, pendingVariations: 0, inspections: 0, subscription: 0 },
+        { milestones: 0, pendingVariations: 0, inspections: 0, subscription: 0 },
+      ] as [ForecastMonthBreakdown, ForecastMonthBreakdown, ForecastMonthBreakdown],
     };
-  }, [isDemoMode, subscription.tierId, subscription.totalSlots]);
+  }, [isDemoMode, subscription.tierId, subscription.tierName, subscription.totalSlots, serverPayments]);
 
   const [transactions, setTransactions] = useState<TransactionItem[]>(() => getSourceData().txs);
   const [projectSummaries, setProjectSummaries] = useState<ProjectFinancialSummary[]>(() => getSourceData().summaries);
@@ -388,13 +857,18 @@ export function OwnerTransactionsPage() {
       const data = getSourceData();
       setTransactions(data.txs);
       setProjectSummaries(data.summaries);
+      setUpcomingForecastBuckets(data.upcomingForecastBuckets);
     };
     sync();
     window.addEventListener("vantaged_storage_update", sync);
+    window.addEventListener(SHARED_SYNC_EVENT, sync);
+    window.addEventListener(CONTRACTOR_SYNC_EVENT, sync);
     window.addEventListener("vantaged_demo_toggle", sync);
     window.addEventListener("storage", sync);
     return () => {
       window.removeEventListener("vantaged_storage_update", sync);
+      window.removeEventListener(SHARED_SYNC_EVENT, sync);
+      window.removeEventListener(CONTRACTOR_SYNC_EVENT, sync);
       window.removeEventListener("vantaged_demo_toggle", sync);
       window.removeEventListener("storage", sync);
     };
@@ -423,8 +897,17 @@ export function OwnerTransactionsPage() {
   const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
   const [depositStep, setDepositStep] = useState<"form" | "confirming" | "success">("form");
   const [selectedBuildingForDeposit, setSelectedBuildingForDeposit] = useState<string>(
-    INITIAL_PROJECT_SUMMARIES[0]?.title || "The Enclave Waterfront Resort"
+    projectSummaries[0]?.title || ""
   );
+
+  useEffect(() => {
+    if (
+      projectSummaries.length > 0 &&
+      !projectSummaries.some((p) => p.title === selectedBuildingForDeposit)
+    ) {
+      setSelectedBuildingForDeposit(projectSummaries[0].title);
+    }
+  }, [projectSummaries, selectedBuildingForDeposit]);
   const [depositAmountInput, setDepositAmountInput] = useState<string>("25000000");
   const [depositMethod, setDepositMethod] = useState<"bank_transfer" | "card">("bank_transfer");
   const [copiedDepositAccount, setCopiedDepositAccount] = useState(false);
@@ -480,6 +963,17 @@ export function OwnerTransactionsPage() {
 
       setTransactions((prev) => [newTx, ...prev]);
 
+      // Persist live deposit so metrics & ledger retain it across reloads
+      if (!isDemoMode && typeof window !== "undefined") {
+        try {
+          const depKey = getOwnerScopedKey("vantaged_owner_live_deposits");
+          const existing = JSON.parse(localStorage.getItem(depKey) || "[]");
+          const next = [newTx, ...(Array.isArray(existing) ? existing : [])];
+          localStorage.setItem(depKey, JSON.stringify(next));
+          window.dispatchEvent(new Event("vantaged_storage_update"));
+        } catch {}
+      }
+
       setLastDepositReceipt({
         reference: newRef,
         amount: parsedAmount,
@@ -497,8 +991,15 @@ export function OwnerTransactionsPage() {
   }, [projectSummaries]);
 
   const totalDisbursed = useMemo(() => {
-    return projectSummaries.reduce((acc, p) => acc + p.disbursedAmount, 0);
-  }, [projectSummaries]);
+    if (isDemoMode) {
+      return projectSummaries.reduce((acc, p) => acc + p.disbursedAmount, 0);
+    }
+    const projectDisbursed = projectSummaries.reduce((acc, p) => acc + p.disbursedAmount, 0);
+    const nonProjectPaid = transactions
+      .filter((t) => t.projectId === "general" && t.type !== "Deposited on Vantaged")
+      .reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+    return projectDisbursed + nonProjectPaid;
+  }, [isDemoMode, projectSummaries, transactions]);
 
   const totalInEscrow = useMemo(() => {
     return projectSummaries.reduce((acc, p) => acc + p.inEscrowAmount, 0);
@@ -514,7 +1015,269 @@ export function OwnerTransactionsPage() {
       .reduce((acc, t) => acc + t.amount, 0);
   }, [transactions]);
 
-  const disbursedPercentage = Math.round((totalDisbursed / totalCommittedBudget) * 100);
+  const disbursedPercentage =
+    totalCommittedBudget > 0
+      ? Math.round((totalDisbursed / totalCommittedBudget) * 100)
+      : 0;
+
+  // Real Month-by-Month Spending & Multi-Source 3-Month Forecast Series
+  const monthlySeries = useMemo(() => {
+    if (isDemoMode) {
+      return {
+        bars: [
+          { label: "May", amount: 35_000_000, isCurrent: false, isEstimate: false, breakdown: null as ForecastMonthBreakdown | null },
+          { label: "Jun", amount: 48_000_000, isCurrent: false, isEstimate: false, breakdown: null as ForecastMonthBreakdown | null },
+          { label: "Jul", amount: 58_000_000, isCurrent: false, isEstimate: false, breakdown: null as ForecastMonthBreakdown | null },
+          { label: "Aug", amount: 72_000_000, isCurrent: false, isEstimate: false, breakdown: null as ForecastMonthBreakdown | null },
+          { label: "Sep", amount: 92_000_000, isCurrent: false, isEstimate: false, breakdown: null as ForecastMonthBreakdown | null },
+          { label: "Oct", amount: 80_000_000, isCurrent: true, isEstimate: false, breakdown: null as ForecastMonthBreakdown | null },
+          { label: "Nov (est)", amount: 65_000_000, isCurrent: false, isEstimate: true, breakdown: { milestones: 64_935_000, pendingVariations: 0, inspections: 0, subscription: 65_000 } },
+          { label: "Dec (est)", amount: 52_000_000, isCurrent: false, isEstimate: true, breakdown: { milestones: 51_935_000, pendingVariations: 0, inspections: 0, subscription: 65_000 } },
+          { label: "Jan (est)", amount: 40_000_000, isCurrent: false, isEstimate: true, breakdown: { milestones: 39_935_000, pendingVariations: 0, inspections: 0, subscription: 65_000 } },
+        ],
+        avgMonthlySpend: 64_200_000,
+        next3MonthsTotal: 157_000_000,
+        next3MonthsBreakdown: {
+          milestones: 156_805_000,
+          pendingVariations: 0,
+          inspections: 0,
+          subscription: 195_000,
+        },
+      };
+    }
+
+    const now = new Date();
+    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const buckets: Array<{
+      key: string;
+      label: string;
+      amount: number;
+      isCurrent: boolean;
+      isEstimate: boolean;
+      breakdown: ForecastMonthBreakdown | null;
+    }> = [];
+
+    // 6-month history window ending with current month
+    for (let offset = -5; offset <= 0; offset++) {
+      const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+      const key = `${d.getFullYear()}-${d.getMonth()}`;
+      buckets.push({
+        key,
+        label: monthNames[d.getMonth()],
+        amount: 0,
+        isCurrent: offset === 0,
+        isEstimate: false,
+        breakdown: null,
+      });
+    }
+
+    // Sum actual transactions into their real calendar month
+    for (const tx of transactions) {
+      const dt = new Date(tx.rawDate);
+      const validDate = !isNaN(dt.getTime()) ? dt : now;
+      const key = `${validDate.getFullYear()}-${validDate.getMonth()}`;
+      const bucket = buckets.find((b) => b.key === key);
+      if (bucket) {
+        bucket.amount += Number(tx.amount) || 0;
+      }
+    }
+
+    const activePaidMonths = buckets.filter((b) => b.amount > 0);
+    const totalPaidAcrossMonths = activePaidMonths.reduce((s, b) => s + b.amount, 0);
+    const avgMonthlySpend =
+      activePaidMonths.length > 0
+        ? Math.round(totalPaidAcrossMonths / activePaidMonths.length)
+        : 0;
+
+    // Monthly recurring subscription cost from active Owner plan
+    const monthlySubscriptionCost = parseNairaNumber(subscription.priceMonthlyNGN);
+
+    const totals3m: ForecastMonthBreakdown = {
+      milestones: 0,
+      pendingVariations: 0,
+      inspections: 0,
+      subscription: 0,
+    };
+
+    for (let offset = 1; offset <= 3; offset++) {
+      const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+      const src = upcomingForecastBuckets[offset - 1];
+      const bd: ForecastMonthBreakdown = {
+        milestones: src.milestones,
+        pendingVariations: src.pendingVariations,
+        inspections: src.inspections,
+        subscription: monthlySubscriptionCost,
+      };
+      const total = bd.milestones + bd.pendingVariations + bd.inspections + bd.subscription;
+
+      totals3m.milestones += bd.milestones;
+      totals3m.pendingVariations += bd.pendingVariations;
+      totals3m.inspections += bd.inspections;
+      totals3m.subscription += bd.subscription;
+
+      buckets.push({
+        key: `${d.getFullYear()}-${d.getMonth()}-est`,
+        label: `${monthNames[d.getMonth()]} (est)`,
+        amount: total,
+        isCurrent: false,
+        isEstimate: true,
+        breakdown: bd,
+      });
+    }
+
+    const next3MonthsTotal =
+      totals3m.milestones +
+      totals3m.pendingVariations +
+      totals3m.inspections +
+      totals3m.subscription;
+
+    return {
+      bars: buckets,
+      avgMonthlySpend,
+      next3MonthsTotal,
+      next3MonthsBreakdown: totals3m,
+    };
+  }, [isDemoMode, transactions, upcomingForecastBuckets, subscription.priceMonthlyNGN]);
+
+  const maxMonthlyBarAmount = useMemo(() => {
+    const max = Math.max(...monthlySeries.bars.map((b) => b.amount), 0);
+    return max > 0 ? max : 1;
+  }, [monthlySeries]);
+
+  // Real "Where Your Money Is Going" Breakdown (Actual Spent + Upcoming Projected)
+  const [breakdownMode, setBreakdownMode] = useState<"spent" | "upcoming">("spent");
+
+  const spendingBreakdown = useMemo(() => {
+    if (isDemoMode) {
+      return {
+        mode: "spent" as const,
+        totalTracked: totalDisbursed,
+        items: [
+          { label: "Walls & Concrete Decking", subtitle: "Construction Stages", amount: 268_800_000, percent: 42, color: "bg-[var(--vt-color-orange-500,#EF5F18)]" },
+          { label: "Foundation & Ground Digging", subtitle: "Construction Stages", amount: 166_400_000, percent: 26, color: "bg-[var(--vt-color-indigo-900,#261A66)]" },
+          { label: "Pipes, Wiring & Plumbing", subtitle: "MEP Milestones", amount: 115_200_000, percent: 18, color: "bg-[var(--vt-color-indigo-500,#5E4DB2)]" },
+          { label: "Finishing: Painting, Tiles & Windows", subtitle: "Finishing Stages", amount: 64_000_000, percent: 10, color: "bg-[var(--vt-color-green-600,#248246)]" },
+          { label: "Extra Work Added Later", subtitle: "Approved Variations", amount: 25_600_000, percent: 4, color: "bg-[var(--vt-color-orange-400,#FA8747)]" },
+        ],
+      };
+    }
+
+    const palette = [
+      "bg-[var(--vt-color-orange-500,#EF5F18)]",
+      "bg-[var(--vt-color-indigo-900,#261A66)]",
+      "bg-[var(--vt-color-indigo-500,#5E4DB2)]",
+      "bg-[var(--vt-color-green-600,#248246)]",
+      "bg-[var(--vt-color-orange-400,#FA8747)]",
+    ];
+
+    // Build Actual Spent buckets (tracking payment count so multiple payments of the same item are crystal clear)
+    const spentMap = new Map<string, { amount: number; count: number; lastAmount: number; subtitle: string }>();
+    for (const tx of transactions) {
+      const amt = Number(tx.amount) || 0;
+      if (amt <= 0) continue;
+      const label =
+        tx.type === "Deposited on Vantaged"
+          ? `Escrow Deposit · ${tx.projectTitle}`
+          : tx.stageTitle || tx.projectTitle || tx.type;
+      const baseSubtitle =
+        tx.stageTitle.toLowerCase().includes("plan") || tx.stageTitle.toLowerCase().includes("slot")
+          ? "Account & Subscription"
+          : tx.projectTitle;
+      const existing = spentMap.get(label);
+      spentMap.set(label, {
+        amount: (existing?.amount || 0) + amt,
+        count: (existing?.count || 0) + 1,
+        lastAmount: amt,
+        subtitle: baseSubtitle,
+      });
+    }
+
+    const spentTotal = Array.from(spentMap.values()).reduce((s, v) => s + v.amount, 0);
+
+    // Build Upcoming Projected buckets (where money may go over next 3 months)
+    const upcomingRaw: Array<{ label: string; subtitle: string; amount: number }> = [];
+    if (monthlySeries.next3MonthsBreakdown.milestones > 0) {
+      upcomingRaw.push({
+        label: "Upcoming Project Stages",
+        subtitle: "Scheduled builder milestones",
+        amount: monthlySeries.next3MonthsBreakdown.milestones,
+      });
+    }
+    if (monthlySeries.next3MonthsBreakdown.pendingVariations > 0) {
+      upcomingRaw.push({
+        label: "Pending Extra Work Requests",
+        subtitle: "Awaiting your approval",
+        amount: monthlySeries.next3MonthsBreakdown.pendingVariations,
+      });
+    }
+    if (monthlySeries.next3MonthsBreakdown.subscription > 0) {
+      upcomingRaw.push({
+        label: `${subscription.tierName} Plan (3 Months)`,
+        subtitle: `${subscription.priceMonthlyNGN}/month × 3 months`,
+        amount: monthlySeries.next3MonthsBreakdown.subscription,
+      });
+    }
+    if (monthlySeries.next3MonthsBreakdown.inspections > 0) {
+      upcomingRaw.push({
+        label: "Scheduled Site Inspections",
+        subtitle: "Independent engineer visits",
+        amount: monthlySeries.next3MonthsBreakdown.inspections,
+      });
+    }
+
+    const upcomingTotal = upcomingRaw.reduce((s, v) => s + v.amount, 0);
+
+    // Auto-show Upcoming if user hasn't spent anything yet but has upcoming costs
+    const activeMode: "spent" | "upcoming" =
+      breakdownMode === "upcoming" || (spentTotal === 0 && upcomingTotal > 0)
+        ? "upcoming"
+        : "spent";
+
+    if (activeMode === "upcoming") {
+      if (upcomingTotal <= 0) {
+        return { mode: "upcoming" as const, totalTracked: 0, items: [] };
+      }
+      const items = upcomingRaw
+        .sort((a, b) => b.amount - a.amount)
+        .slice(0, 5)
+        .map((entry, idx) => ({
+          label: entry.label,
+          subtitle: entry.subtitle,
+          amount: entry.amount,
+          percent: Math.max(1, Math.round((entry.amount / upcomingTotal) * 100)),
+          color: palette[idx % palette.length],
+        }));
+      return { mode: "upcoming" as const, totalTracked: upcomingTotal, items };
+    }
+
+    if (spentTotal <= 0) {
+      return { mode: "spent" as const, totalTracked: 0, items: [] };
+    }
+
+    const items = Array.from(spentMap.entries())
+      .sort((a, b) => b[1].amount - a[1].amount)
+      .slice(0, 5)
+      .map(([label, info], idx) => ({
+        label,
+        subtitle:
+          info.count > 1
+            ? `${info.subtitle} · ${info.count} payments (${formatNaira(info.lastAmount)} each)`
+            : info.subtitle,
+        amount: info.amount,
+        percent: Math.max(1, Math.round((info.amount / spentTotal) * 100)),
+        color: palette[idx % palette.length],
+      }));
+
+    return { mode: "spent" as const, totalTracked: spentTotal, items };
+  }, [
+    isDemoMode,
+    transactions,
+    totalDisbursed,
+    monthlySeries,
+    breakdownMode,
+    subscription.tierName,
+    subscription.priceMonthlyNGN,
+  ]);
 
   // Filtered transactions list
   const filteredTransactions = useMemo(() => {
@@ -661,15 +1424,15 @@ export function OwnerTransactionsPage() {
           </div>
         )}
 
-        {/* ── 5 Simplified Summary Cards (Extra clutter removed) ── */}
+        {/* ── 5 Simplified Summary Cards (Portaled Tooltips Above Navbar) ── */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
           {/* Card 1: Total Agreed Budget */}
           <div className="bg-white p-4.5 rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] shadow-2xs group hover:border-[var(--vt-color-orange-300,#FBA674)] transition-all flex flex-col justify-between">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)]">
                 Total Agreed Budget
               </span>
-              <div className="relative group/tip flex items-center">
+              <VantagedTooltip content="The full cost agreed with builders across your active projects, plus any extra work you approved.">
                 <button
                   type="button"
                   aria-label="More information"
@@ -677,11 +1440,7 @@ export function OwnerTransactionsPage() {
                 >
                   ?
                 </button>
-                <div className="absolute right-0 bottom-full mb-2 hidden group-hover/tip:block z-40 w-56 p-2.5 rounded-md bg-[var(--vt-color-indigo-900,#261A66)] text-white text-[11px] font-normal leading-relaxed shadow-lg border border-[var(--vt-color-indigo-800,#362680)] pointer-events-none animate-in fade-in duration-150">
-                  The full cost agreed with builders to finish all 6 buildings, plus any extra work you approved.
-                  <span className="absolute right-1.5 top-full border-4 border-transparent border-t-[var(--vt-color-indigo-900,#261A66)]" />
-                </div>
-              </div>
+              </VantagedTooltip>
             </div>
             <div className="text-xl sm:text-2xl font-black text-[var(--vt-color-indigo-900,#261A66)] mt-2 tracking-tight">
               {formatNaira(totalCommittedBudget)}
@@ -690,11 +1449,11 @@ export function OwnerTransactionsPage() {
 
           {/* Card 2: Money Paid Out */}
           <div className="bg-white p-4.5 rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] shadow-2xs group hover:border-[var(--vt-color-green-300,#A3D9B1)] transition-all flex flex-col justify-between">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)]">
                 Money Paid Out
               </span>
-              <div className="relative group/tip flex items-center">
+              <VantagedTooltip content="Total money already paid to builders for verified stages, plus subscription and account add-on payments.">
                 <button
                   type="button"
                   aria-label="More information"
@@ -702,11 +1461,7 @@ export function OwnerTransactionsPage() {
                 >
                   ?
                 </button>
-                <div className="absolute right-0 bottom-full mb-2 hidden group-hover/tip:block z-40 w-56 p-2.5 rounded-md bg-[var(--vt-color-indigo-900,#261A66)] text-white text-[11px] font-normal leading-relaxed shadow-lg border border-[var(--vt-color-indigo-800,#362680)] pointer-events-none animate-in fade-in duration-150">
-                  Total money already paid to builders for work that was checked and finished on site.
-                  <span className="absolute right-1.5 top-full border-4 border-transparent border-t-[var(--vt-color-indigo-900,#261A66)]" />
-                </div>
-              </div>
+              </VantagedTooltip>
             </div>
             <div className="text-xl sm:text-2xl font-black text-[var(--vt-color-indigo-900,#261A66)] mt-2 tracking-tight">
               {formatNaira(totalDisbursed)}
@@ -715,11 +1470,11 @@ export function OwnerTransactionsPage() {
 
           {/* Card 3: Money Deposited on Vantaged */}
           <div className="bg-white p-4.5 rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] shadow-2xs group hover:border-[var(--vt-color-orange-300,#FBA674)] transition-all flex flex-col justify-between">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)]">
                 Money Deposited on Vantaged
               </span>
-              <div className="relative group/tip flex items-center">
+              <VantagedTooltip content="Money you have deposited into your secure project escrow on Vantaged. Builders cannot touch this until your engineer inspects the site and you approve release.">
                 <button
                   type="button"
                   aria-label="More information"
@@ -727,11 +1482,7 @@ export function OwnerTransactionsPage() {
                 >
                   ?
                 </button>
-                <div className="absolute right-0 bottom-full mb-2 hidden group-hover/tip:block z-40 w-56 p-2.5 rounded-md bg-[var(--vt-color-indigo-900,#261A66)] text-white text-[11px] font-normal leading-relaxed shadow-lg border border-[var(--vt-color-indigo-800,#362680)] pointer-events-none animate-in fade-in duration-150">
-                  Money you have deposited into your secure project escrow on Vantaged. Builders cannot touch this until your engineer inspects the site and you approve release.
-                  <span className="absolute right-1.5 top-full border-4 border-transparent border-t-[var(--vt-color-indigo-900,#261A66)]" />
-                </div>
-              </div>
+              </VantagedTooltip>
             </div>
             <div className="text-xl sm:text-2xl font-black text-[var(--vt-color-orange-600,#D84C0B)] mt-2 tracking-tight">
               {formatNaira(totalInEscrow)}
@@ -740,11 +1491,11 @@ export function OwnerTransactionsPage() {
 
           {/* Card 4: Final Security Hold (5%) */}
           <div className="bg-white p-4.5 rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] shadow-2xs group hover:border-[var(--vt-color-indigo-300,#ADA5DE)] transition-all flex flex-col justify-between">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)]">
                 Final Security Hold (5%)
               </span>
-              <div className="relative group/tip flex items-center">
+              <VantagedTooltip content="5% of every stage payment is held back until the building is 100% finished so any defects or snags are fixed before final release.">
                 <button
                   type="button"
                   aria-label="More information"
@@ -752,11 +1503,7 @@ export function OwnerTransactionsPage() {
                 >
                   ?
                 </button>
-                <div className="absolute right-0 bottom-full mb-2 hidden group-hover/tip:block z-40 w-56 p-2.5 rounded-md bg-[var(--vt-color-indigo-900,#261A66)] text-white text-[11px] font-normal leading-relaxed shadow-lg border border-[var(--vt-color-indigo-800,#362680)] pointer-events-none animate-in fade-in duration-150">
-                  5% of every payment is held back until the house is 100% finished. This guarantees that if there are any faults or leaks, the builder will fix them before getting this final money.
-                  <span className="absolute right-1.5 top-full border-4 border-transparent border-t-[var(--vt-color-indigo-900,#261A66)]" />
-                </div>
-              </div>
+              </VantagedTooltip>
             </div>
             <div className="text-xl sm:text-2xl font-black text-[var(--vt-color-indigo-900,#261A66)] mt-2 tracking-tight">
               {formatNaira(totalRetainage)}
@@ -765,11 +1512,11 @@ export function OwnerTransactionsPage() {
 
           {/* Card 5: Waiting on Builder (3-Day Clock) */}
           <div className="bg-[var(--vt-color-orange-50,#FFF4EE)] p-4.5 rounded-2xl border border-[var(--vt-color-orange-200,#FDCAA9)] shadow-2xs flex flex-col justify-between">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--vt-color-orange-700,#B33C08)]">
                 Waiting on Builder
               </span>
-              <div className="relative group/tip flex items-center">
+              <VantagedTooltip content="Money you approved and sent to a builder. Builders have 3 days to confirm it arrived safely in their corporate bank account.">
                 <button
                   type="button"
                   aria-label="More information"
@@ -777,11 +1524,7 @@ export function OwnerTransactionsPage() {
                 >
                   ?
                 </button>
-                <div className="absolute right-0 bottom-full mb-2 hidden group-hover/tip:block z-40 w-56 p-2.5 rounded-md bg-[var(--vt-color-indigo-900,#261A66)] text-white text-[11px] font-normal leading-relaxed shadow-lg border border-[var(--vt-color-indigo-800,#362680)] pointer-events-none animate-in fade-in duration-150">
-                  Money you approved and sent to a builder. Builders have 3 days to click 'Confirm' on their phone to verify it arrived safely in their bank.
-                  <span className="absolute right-1.5 top-full border-4 border-transparent border-t-[var(--vt-color-indigo-900,#261A66)]" />
-                </div>
-              </div>
+              </VantagedTooltip>
             </div>
             <div className="text-xl sm:text-2xl font-black text-[var(--vt-color-orange-900,#722306)] mt-2 tracking-tight">
               {formatNaira(totalPendingAction)}
@@ -813,170 +1556,262 @@ export function OwnerTransactionsPage() {
               </div>
             </div>
 
-            {/* Visual Graph */}
+            {/* Visual Graph (100% Real Monthly Data + Multi-Source 3-Month Prediction) */}
             <div className="h-56 w-full pt-4 flex flex-col justify-end">
               <div className="grid grid-cols-9 h-full items-end gap-2 sm:gap-4 px-2 border-b border-[var(--vt-color-border-default,#E2E0EC)] pb-2">
-                {/* May */}
-                <div className="flex flex-col items-center gap-1.5 h-full justify-end group">
-                  <span className="text-[10px] font-bold text-[var(--vt-color-neutral-400,#A3A0B8)] opacity-0 group-hover:opacity-100 transition-opacity">
-                    {projectSummaries.length > 0 ? "₦35M" : "₦0"}
-                  </span>
-                  <div style={{ height: projectSummaries.length > 0 ? "30%" : "3px" }} className="w-full max-w-[28px] bg-[var(--vt-color-orange-500,#EF5F18)]/80 rounded-t-md transition-all group-hover:bg-[var(--vt-color-orange-500,#EF5F18)]" />
-                  <span className="text-[11px] font-semibold text-[var(--vt-color-neutral-500,#7C7894)]">May</span>
-                </div>
-                {/* Jun */}
-                <div className="flex flex-col items-center gap-1.5 h-full justify-end group">
-                  <span className="text-[10px] font-bold text-[var(--vt-color-neutral-400,#A3A0B8)] opacity-0 group-hover:opacity-100 transition-opacity">
-                    {projectSummaries.length > 0 ? "₦48M" : "₦0"}
-                  </span>
-                  <div style={{ height: projectSummaries.length > 0 ? "42%" : "3px" }} className="w-full max-w-[28px] bg-[var(--vt-color-orange-500,#EF5F18)]/80 rounded-t-md transition-all group-hover:bg-[var(--vt-color-orange-500,#EF5F18)]" />
-                  <span className="text-[11px] font-semibold text-[var(--vt-color-neutral-500,#7C7894)]">Jun</span>
-                </div>
-                {/* Jul */}
-                <div className="flex flex-col items-center gap-1.5 h-full justify-end group">
-                  <span className="text-[10px] font-bold text-[var(--vt-color-neutral-400,#A3A0B8)] opacity-0 group-hover:opacity-100 transition-opacity">
-                    {projectSummaries.length > 0 ? "₦58M" : "₦0"}
-                  </span>
-                  <div style={{ height: projectSummaries.length > 0 ? "50%" : "3px" }} className="w-full max-w-[28px] bg-[var(--vt-color-orange-500,#EF5F18)]/80 rounded-t-md transition-all group-hover:bg-[var(--vt-color-orange-500,#EF5F18)]" />
-                  <span className="text-[11px] font-semibold text-[var(--vt-color-neutral-500,#7C7894)]">Jul</span>
-                </div>
-                {/* Aug */}
-                <div className="flex flex-col items-center gap-1.5 h-full justify-end group">
-                  <span className="text-[10px] font-bold text-[var(--vt-color-neutral-400,#A3A0B8)] opacity-0 group-hover:opacity-100 transition-opacity">
-                    {projectSummaries.length > 0 ? "₦72M" : "₦0"}
-                  </span>
-                  <div style={{ height: projectSummaries.length > 0 ? "65%" : "3px" }} className="w-full max-w-[28px] bg-[var(--vt-color-orange-500,#EF5F18)]/80 rounded-t-md transition-all group-hover:bg-[var(--vt-color-orange-500,#EF5F18)]" />
-                  <span className="text-[11px] font-semibold text-[var(--vt-color-neutral-500,#7C7894)]">Aug</span>
-                </div>
-                {/* Sep */}
-                <div className="flex flex-col items-center gap-1.5 h-full justify-end group">
-                  <span className="text-[10px] font-bold text-[var(--vt-color-neutral-400,#A3A0B8)] opacity-0 group-hover:opacity-100 transition-opacity">
-                    {projectSummaries.length > 0 ? "₦92M" : "₦0"}
-                  </span>
-                  <div style={{ height: projectSummaries.length > 0 ? "82%" : "3px" }} className="w-full max-w-[28px] bg-[var(--vt-color-orange-500,#EF5F18)]/80 rounded-t-md transition-all group-hover:bg-[var(--vt-color-orange-500,#EF5F18)]" />
-                  <span className="text-[11px] font-semibold text-[var(--vt-color-neutral-500,#7C7894)]">Sep</span>
-                </div>
-                {/* Oct (Current) */}
-                <div className="flex flex-col items-center gap-1.5 h-full justify-end group relative">
-                  {projectSummaries.length > 0 && (
-                    <div className="absolute -top-3 px-1.5 py-0.5 rounded bg-[var(--vt-color-orange-500,#EF5F18)] text-white text-[9px] font-extrabold">This Month</div>
-                  )}
-                  <span className="text-[10px] font-bold text-[var(--vt-color-orange-600,#D84C0B)]">
-                    {projectSummaries.length > 0 ? "₦80M" : "₦0"}
-                  </span>
-                  <div style={{ height: projectSummaries.length > 0 ? "70%" : "3px" }} className="w-full max-w-[28px] bg-[var(--vt-color-orange-500,#EF5F18)] rounded-t-md shadow-xs ring-2 ring-[var(--vt-color-orange-200,#FDCAA9)]" />
-                  <span className="text-[11px] font-bold text-[var(--vt-color-indigo-900,#261A66)]">Oct</span>
-                </div>
-                {/* Nov (Projected) */}
-                <div className="flex flex-col items-center gap-1.5 h-full justify-end group">
-                  <span className="text-[10px] font-bold text-[var(--vt-color-indigo-600,#483699)] opacity-0 group-hover:opacity-100 transition-opacity">
-                    {projectSummaries.length > 0 ? "₦65M est" : "₦0"}
-                  </span>
-                  <div style={{ height: projectSummaries.length > 0 ? "58%" : "3px" }} className="w-full max-w-[28px] bg-[var(--vt-color-indigo-300,#ADA5DE)]/60 border-t-2 border-dashed border-[var(--vt-color-indigo-600,#483699)] rounded-t-md" />
-                  <span className="text-[11px] font-semibold text-[var(--vt-color-neutral-500,#7C7894)]">Nov (est)</span>
-                </div>
-                {/* Dec (Projected) */}
-                <div className="flex flex-col items-center gap-1.5 h-full justify-end group">
-                  <span className="text-[10px] font-bold text-[var(--vt-color-indigo-600,#483699)] opacity-0 group-hover:opacity-100 transition-opacity">
-                    {projectSummaries.length > 0 ? "₦52M est" : "₦0"}
-                  </span>
-                  <div style={{ height: projectSummaries.length > 0 ? "46%" : "3px" }} className="w-full max-w-[28px] bg-[var(--vt-color-indigo-300,#ADA5DE)]/60 border-t-2 border-dashed border-[var(--vt-color-indigo-600,#483699)] rounded-t-md" />
-                  <span className="text-[11px] font-semibold text-[var(--vt-color-neutral-500,#7C7894)]">Dec (est)</span>
-                </div>
-                {/* Jan (Projected) */}
-                <div className="flex flex-col items-center gap-1.5 h-full justify-end group">
-                  <span className="text-[10px] font-bold text-[var(--vt-color-indigo-600,#483699)] opacity-0 group-hover:opacity-100 transition-opacity">
-                    {projectSummaries.length > 0 ? "₦40M est" : "₦0"}
-                  </span>
-                  <div style={{ height: projectSummaries.length > 0 ? "35%" : "3px" }} className="w-full max-w-[28px] bg-[var(--vt-color-indigo-300,#ADA5DE)]/60 border-t-2 border-dashed border-[var(--vt-color-indigo-600,#483699)] rounded-t-md" />
-                  <span className="text-[11px] font-semibold text-[var(--vt-color-neutral-500,#7C7894)]">Jan (est)</span>
-                </div>
+                {monthlySeries.bars.map((bar) => {
+                  const pct =
+                    bar.amount > 0
+                      ? Math.max(10, Math.round((bar.amount / maxMonthlyBarAmount) * 84))
+                      : 0;
+                  return (
+                    <div
+                      key={bar.label}
+                      className="flex flex-col items-center gap-1.5 h-full justify-end group relative"
+                    >
+                      {bar.isCurrent && (
+                        <div className="absolute -top-3 px-1.5 py-0.5 rounded bg-[var(--vt-color-orange-500,#EF5F18)] text-white text-[9px] font-extrabold whitespace-nowrap">
+                          This Month
+                        </div>
+                      )}
+
+                      {/* Rich portaled hover breakdown popover for estimated upcoming months */}
+                      {bar.isEstimate && bar.breakdown && bar.amount > 0 ? (
+                        <VantagedTooltip
+                          wrapperClassName="w-full h-full flex flex-col items-center justify-end gap-1.5"
+                          maxWidthClass="w-48"
+                          content={
+                            <div className="flex flex-col gap-1">
+                              <span className="font-extrabold text-[#FBA674] border-b border-white/10 pb-1">
+                                {bar.label} · {formatNaira(bar.amount)}
+                              </span>
+                              {bar.breakdown.milestones > 0 && (
+                                <div className="flex justify-between gap-2">
+                                  <span className="text-white/75">Project Stages</span>
+                                  <span className="font-bold tabular-nums">{formatNaira(bar.breakdown.milestones)}</span>
+                                </div>
+                              )}
+                              {bar.breakdown.pendingVariations > 0 && (
+                                <div className="flex justify-between gap-2">
+                                  <span className="text-white/75">Extra Work</span>
+                                  <span className="font-bold tabular-nums">{formatNaira(bar.breakdown.pendingVariations)}</span>
+                                </div>
+                              )}
+                              {bar.breakdown.inspections > 0 && (
+                                <div className="flex justify-between gap-2">
+                                  <span className="text-white/75">Site Inspections</span>
+                                  <span className="font-bold tabular-nums">{formatNaira(bar.breakdown.inspections)}</span>
+                                </div>
+                              )}
+                              {bar.breakdown.subscription > 0 && (
+                                <div className="flex justify-between gap-2">
+                                  <span className="text-white/75">Subscription</span>
+                                  <span className="font-bold tabular-nums">{formatNaira(bar.breakdown.subscription)}</span>
+                                </div>
+                              )}
+                            </div>
+                          }
+                        >
+                          <span className="text-[10px] font-bold text-[var(--vt-color-indigo-600,#483699)] opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap">
+                            {formatNaira(bar.amount)}
+                          </span>
+                          <div
+                            style={{ height: pct > 0 ? `${pct}%` : "3px" }}
+                            className="w-full max-w-[28px] rounded-t-md transition-all bg-[var(--vt-color-indigo-300,#ADA5DE)]/60 border-t-2 border-dashed border-[var(--vt-color-indigo-600,#483699)]"
+                          />
+                          <span className="text-[11px] font-semibold text-[var(--vt-color-neutral-500,#7C7894)] whitespace-nowrap">
+                            {bar.label}
+                          </span>
+                        </VantagedTooltip>
+                      ) : (
+                        <>
+                          <span
+                            className={`text-[10px] font-bold transition-opacity whitespace-nowrap ${
+                              bar.isCurrent
+                                ? "text-[var(--vt-color-orange-600,#D84C0B)]"
+                                : bar.isEstimate
+                                ? "text-[var(--vt-color-indigo-600,#483699)] opacity-0 group-hover:opacity-100"
+                                : "text-[var(--vt-color-neutral-500,#7C7894)] opacity-0 group-hover:opacity-100"
+                            }`}
+                          >
+                            {bar.amount > 0 ? formatNaira(bar.amount) : "₦0"}
+                          </span>
+                          <div
+                            style={{ height: pct > 0 ? `${pct}%` : "3px" }}
+                            className={`w-full max-w-[28px] rounded-t-md transition-all ${
+                              bar.isEstimate
+                                ? "bg-[var(--vt-color-indigo-300,#ADA5DE)]/60 border-t-2 border-dashed border-[var(--vt-color-indigo-600,#483699)]"
+                                : bar.isCurrent
+                                ? "bg-[var(--vt-color-orange-500,#EF5F18)] shadow-xs ring-2 ring-[var(--vt-color-orange-200,#FDCAA9)]"
+                                : bar.amount > 0
+                                ? "bg-[var(--vt-color-orange-500,#EF5F18)]/80 group-hover:bg-[var(--vt-color-orange-500,#EF5F18)]"
+                                : "bg-[var(--vt-color-neutral-200,#E2E0EC)]"
+                            }`}
+                          />
+                          <span
+                            className={`text-[11px] whitespace-nowrap ${
+                              bar.isCurrent
+                                ? "font-bold text-[var(--vt-color-indigo-900,#261A66)]"
+                                : "font-semibold text-[var(--vt-color-neutral-500,#7C7894)]"
+                            }`}
+                          >
+                            {bar.label}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
-              <div className="flex items-center justify-between pt-2 text-[11px] text-[var(--vt-color-neutral-400,#A3A0B8)] font-medium">
-                <span>* Estimates are based on the next stages scheduled by your builders</span>
-                <span>Average monthly spend: {projectSummaries.length > 0 ? "₦64.2M" : "₦0"}</span>
+              {/* 3-Month Forecast Breakdown Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 text-[11px] text-[var(--vt-color-neutral-500,#7C7894)] font-medium">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold text-[var(--vt-color-indigo-900,#261A66)]">
+                    Next 3-mo forecast: {formatNaira(monthlySeries.next3MonthsTotal)}
+                  </span>
+                  {monthlySeries.next3MonthsBreakdown.milestones > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#F4F3FC] text-[#43379A] text-[10px] font-bold">
+                      Stages {formatNaira(monthlySeries.next3MonthsBreakdown.milestones)}
+                    </span>
+                  )}
+                  {monthlySeries.next3MonthsBreakdown.pendingVariations > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#FFF4EE] text-[#B33C08] text-[10px] font-bold">
+                      Extra Work {formatNaira(monthlySeries.next3MonthsBreakdown.pendingVariations)}
+                    </span>
+                  )}
+                  {monthlySeries.next3MonthsBreakdown.subscription > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#E9F6EC] text-[#1F6B3E] text-[10px] font-bold">
+                      Plan {formatNaira(monthlySeries.next3MonthsBreakdown.subscription)}
+                    </span>
+                  )}
+                  {monthlySeries.next3MonthsBreakdown.inspections > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E] text-[10px] font-bold">
+                      Inspections {formatNaira(monthlySeries.next3MonthsBreakdown.inspections)}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[var(--vt-color-neutral-400,#A3A0B8)]">
+                  Avg monthly spend: <strong className="text-[var(--vt-color-indigo-900,#261A66)]">{formatNaira(monthlySeries.avgMonthlySpend)}</strong>
+                </span>
               </div>
             </div>
           </div>
 
-          {/* Right Col: Where Your Money Is Going */}
+          {/* Right Col: Where Your Money Is Going (100% Real Data + Upcoming Toggle) */}
           <div className="bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] p-5 sm:p-6 shadow-2xs flex flex-col justify-between">
             <div>
-              <h3 className="text-base sm:text-lg font-bold text-[var(--vt-color-indigo-900,#261A66)]">
-                Where Your Money Is Going
-              </h3>
-              <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)] mt-0.5">
-                How every Naira is spent across your building projects
-              </p>
-
-              {/* Progress Bars with Plain English Categories */}
-              <div className="flex flex-col gap-3.5 mt-5">
+              <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="flex justify-between text-xs font-bold mb-1">
-                    <span className="text-[var(--vt-color-indigo-900,#261A66)]">Walls &amp; Concrete Decking</span>
-                    <span className="text-[var(--vt-color-neutral-500,#7C7894)]">
-                      {projectSummaries.length > 0 ? "42% (₦268.8M)" : "0% (₦0)"}
-                    </span>
-                  </div>
-                  <div className="w-full h-2 rounded-full bg-[var(--vt-color-neutral-100,#EFEEF5)] overflow-hidden">
-                    <div style={{ width: projectSummaries.length > 0 ? "42%" : "0%" }} className="h-full bg-[var(--vt-color-orange-500,#EF5F18)] rounded-full transition-all duration-300" />
-                  </div>
+                  <h3 className="text-base sm:text-lg font-bold text-[var(--vt-color-indigo-900,#261A66)]">
+                    Where Your Money Is Going
+                  </h3>
+                  <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)] mt-0.5">
+                    {spendingBreakdown.mode === "upcoming"
+                      ? "Projected costs across stages, plans & inspections"
+                      : "Actual breakdown of what you have paid & deposited"}
+                  </p>
                 </div>
 
-                <div>
-                  <div className="flex justify-between text-xs font-bold mb-1">
-                    <span className="text-[var(--vt-color-indigo-900,#261A66)]">Foundation &amp; Ground Digging</span>
-                    <span className="text-[var(--vt-color-neutral-500,#7C7894)]">
-                      {projectSummaries.length > 0 ? "26% (₦166.4M)" : "0% (₦0)"}
-                    </span>
+                {!isDemoMode && (
+                  <div className="inline-flex p-0.5 rounded-lg bg-[var(--vt-color-neutral-100,#EFEEF5)] border border-[var(--vt-color-border-default,#E2E0EC)] shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setBreakdownMode("spent")}
+                      className={`px-2 py-1 rounded-md text-[10.5px] font-bold transition-all cursor-pointer ${
+                        spendingBreakdown.mode === "spent"
+                          ? "bg-white text-[var(--vt-color-indigo-900,#261A66)] shadow-2xs"
+                          : "text-[var(--vt-color-neutral-500,#7C7894)]"
+                      }`}
+                    >
+                      Spent
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBreakdownMode("upcoming")}
+                      className={`px-2 py-1 rounded-md text-[10.5px] font-bold transition-all cursor-pointer ${
+                        spendingBreakdown.mode === "upcoming"
+                          ? "bg-white text-[var(--vt-color-indigo-900,#261A66)] shadow-2xs"
+                          : "text-[var(--vt-color-neutral-500,#7C7894)]"
+                      }`}
+                    >
+                      Upcoming
+                    </button>
                   </div>
-                  <div className="w-full h-2 rounded-full bg-[var(--vt-color-neutral-100,#EFEEF5)] overflow-hidden">
-                    <div style={{ width: projectSummaries.length > 0 ? "26%" : "0%" }} className="h-full bg-[var(--vt-color-indigo-900,#261A66)] rounded-full transition-all duration-300" />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-xs font-bold mb-1">
-                    <span className="text-[var(--vt-color-indigo-900,#261A66)]">Pipes, Wiring &amp; Plumbing</span>
-                    <span className="text-[var(--vt-color-neutral-500,#7C7894)]">
-                      {projectSummaries.length > 0 ? "18% (₦115.2M)" : "0% (₦0)"}
-                    </span>
-                  </div>
-                  <div className="w-full h-2 rounded-full bg-[var(--vt-color-neutral-100,#EFEEF5)] overflow-hidden">
-                    <div style={{ width: projectSummaries.length > 0 ? "18%" : "0%" }} className="h-full bg-[var(--vt-color-indigo-500,#5E4DB2)] rounded-full transition-all duration-300" />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-xs font-bold mb-1">
-                    <span className="text-[var(--vt-color-indigo-900,#261A66)]">Finishing: Painting, Tiles &amp; Windows</span>
-                    <span className="text-[var(--vt-color-neutral-500,#7C7894)]">
-                      {projectSummaries.length > 0 ? "10% (₦64.0M)" : "0% (₦0)"}
-                    </span>
-                  </div>
-                  <div className="w-full h-2 rounded-full bg-[var(--vt-color-neutral-100,#EFEEF5)] overflow-hidden">
-                    <div style={{ width: projectSummaries.length > 0 ? "10%" : "0%" }} className="h-full bg-[var(--vt-color-green-600,#248246)] rounded-full transition-all duration-300" />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-xs font-bold mb-1">
-                    <span className="text-[var(--vt-color-indigo-900,#261A66)]">Extra Work Added Later</span>
-                    <span className="text-[var(--vt-color-neutral-500,#7C7894)]">
-                      {projectSummaries.length > 0 ? "4% (₦25.6M)" : "0% (₦0)"}
-                    </span>
-                  </div>
-                  <div className="w-full h-2 rounded-full bg-[var(--vt-color-neutral-100,#EFEEF5)] overflow-hidden">
-                    <div style={{ width: projectSummaries.length > 0 ? "4%" : "0%" }} className="h-full bg-[var(--vt-color-orange-400,#FA8747)] rounded-full transition-all duration-300" />
-                  </div>
-                </div>
+                )}
               </div>
+
+              {spendingBreakdown.items.length === 0 ? (
+                <div className="mt-6 p-5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-dashed border-[var(--vt-color-border-default,#E2E0EC)] text-center">
+                  <p className="text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)]">
+                    {spendingBreakdown.mode === "upcoming"
+                      ? "No Upcoming Costs Scheduled"
+                      : "No Payments Recorded Yet"}
+                  </p>
+                  <p className="text-[11px] text-[var(--vt-color-neutral-500,#7C7894)] mt-1 leading-relaxed">
+                    {spendingBreakdown.mode === "upcoming"
+                      ? "Scheduled project milestones, subscription renewals, and booked inspections will appear here."
+                      : "Once you deposit funds, upgrade your plan, or release a stage payment, your breakdown will appear here."}
+                  </p>
+                </div>
+              ) : (
+                <div className="flex flex-col divide-y divide-[var(--vt-color-neutral-100,#EFEEF5)] mt-4">
+                  {spendingBreakdown.items.map((item) => (
+                    <div
+                      key={item.label}
+                      className="py-2.5 first:pt-1 last:pb-1 flex items-center justify-between gap-3"
+                    >
+                      <VantagedTooltip
+                        wrapperClassName="flex items-start gap-2.5 min-w-0 flex-1"
+                        maxWidthClass="max-w-[280px]"
+                        content={
+                          <div className="flex flex-col gap-0.5">
+                            <span className="font-extrabold text-white">{item.label}</span>
+                            {item.subtitle && (
+                              <span className="text-[10.5px] text-white/75">{item.subtitle}</span>
+                            )}
+                            <span className="text-[10.5px] font-bold text-[#FBA674] pt-0.5">
+                              {formatNaira(item.amount)} ({item.percent}% of total)
+                            </span>
+                          </div>
+                        }
+                      >
+                        <span className={`w-2.5 h-2.5 rounded-full ${item.color} shrink-0 mt-1`} />
+                        <div className="min-w-0 flex-1 cursor-default">
+                          <span className="text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)] block truncate">
+                            {item.label}
+                          </span>
+                          {item.subtitle && (
+                            <span className="text-[10.5px] font-medium text-[var(--vt-color-neutral-500,#7C7894)] block truncate mt-0.5">
+                              {item.subtitle}
+                            </span>
+                          )}
+                        </div>
+                      </VantagedTooltip>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="px-1.5 py-0.5 rounded-md bg-[var(--vt-color-neutral-100,#EFEEF5)] text-[10px] font-bold text-[var(--vt-color-neutral-600,#5E5A7D)] tabular-nums">
+                          {item.percent}%
+                        </span>
+                        <span className="text-xs font-extrabold text-[var(--vt-color-indigo-900,#261A66)] tabular-nums">
+                          {formatNaira(item.amount)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
-            <div className="pt-4 mt-2 border-t border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between text-xs text-[var(--vt-color-neutral-500,#7C7894)]">
-              <span>Total Spent So Far</span>
-              <span className="font-extrabold text-[var(--vt-color-indigo-900,#261A66)]">{formatNaira(totalDisbursed)}</span>
+            <div className="pt-4 mt-3 border-t border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between text-xs text-[var(--vt-color-neutral-500,#7C7894)]">
+              <span>
+                {spendingBreakdown.mode === "upcoming"
+                  ? "Total Projected (Next 3 Months)"
+                  : "Total Paid & Deposited"}
+              </span>
+              <span className="font-extrabold text-[var(--vt-color-indigo-900,#261A66)]">
+                {formatNaira(spendingBreakdown.totalTracked)}
+              </span>
             </div>
           </div>
 

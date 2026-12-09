@@ -60,6 +60,10 @@ export function OwnerMobileShell({ activeNav, children }: OwnerMobileShellProps)
     toggleTheme,
     isDemoMode,
     toggleDemoMode,
+    signOut,
+    backendOnline,
+    liveActiveProjects,
+    unreadNotificationsCount,
   } = useOwnerMobile();
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -179,7 +183,12 @@ export function OwnerMobileShell({ activeNav, children }: OwnerMobileShellProps)
                 contentFit="contain"
               />
             )}
-            <View style={[styles.onlineDot, { backgroundColor: palette.greenAccent }]} />
+            <View
+              style={[
+                styles.onlineDot,
+                { backgroundColor: backendOnline ? palette.greenAccent : '#F59E0B' },
+              ]}
+            />
           </Pressable>
         </View>
 
@@ -196,7 +205,7 @@ export function OwnerMobileShell({ activeNav, children }: OwnerMobileShellProps)
               },
             ]}>
             <OwnerNavIcon id="notifications" color={palette.textSecondary} size={17} />
-            {isDemoMode && (
+            {unreadNotificationsCount > 0 && (
               <View
                 style={[
                   styles.notifDot,
@@ -251,7 +260,8 @@ export function OwnerMobileShell({ activeNav, children }: OwnerMobileShellProps)
         {OWNER_BOTTOM_NAV_ITEMS.slice(0, 2).map((item) => {
           const isActive = activeNav === item.id;
           const iconColor = isActive ? palette.brandOrange : palette.textMuted;
-          const badge = item.id === 'projects' && isDemoMode ? 3 : undefined;
+          const activeCount = isDemoMode ? 3 : liveActiveProjects.length;
+          const badge = item.id === 'projects' && activeCount > 0 ? activeCount : undefined;
 
           return (
             <Pressable
@@ -430,7 +440,10 @@ export function OwnerMobileShell({ activeNav, children }: OwnerMobileShellProps)
             <View style={styles.drawerNavList}>
               {OWNER_DRAWER_NAV_ITEMS.map((item) => {
                 const isActive = activeNav === item.id;
-                const badge = item.id === 'notifications' && isDemoMode ? 3 : undefined;
+                const badge =
+                  item.id === 'notifications' && unreadNotificationsCount > 0
+                    ? unreadNotificationsCount
+                    : undefined;
                 return (
                   <Pressable
                     key={item.id}
@@ -592,8 +605,9 @@ export function OwnerMobileShell({ activeNav, children }: OwnerMobileShellProps)
               </Pressable>
 
               <Pressable
-                onPress={() => {
+                onPress={async () => {
                   closeDrawer();
+                  await signOut();
                   router.replace('/signin');
                 }}
                 accessibilityRole="button"

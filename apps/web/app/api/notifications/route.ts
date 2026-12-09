@@ -5,6 +5,10 @@ export const dynamic = "force-dynamic";
 
 const FILE = "notifications.json";
 
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204 });
+}
+
 function matchesRecipient(
   n: any,
   params: {

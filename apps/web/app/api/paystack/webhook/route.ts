@@ -22,15 +22,34 @@ export async function POST(request: Request) {
     const data = payload?.data || {};
     const reference = data?.reference as string | undefined;
 
-    if (reference && (event === "charge.success" || event === "transfer.success")) {
+    if (
+      reference &&
+      (event === "charge.success" ||
+        event === "transfer.success" ||
+        event === "transfer.failed" ||
+        event === "transfer.reversed")
+    ) {
       const payments = readDbJson<StoredPaymentRecord[]>("payments.json", []);
       const idx = payments.findIndex((p) => p.reference === reference);
       if (idx >= 0) {
+        const nextStatus: StoredPaymentRecord["status"] =
+          event === "transfer.success"
+            ? "TRANSFERRED"
+            : event === "charge.success"
+            ? "SUCCESS"
+            : "FAILED";
+
         payments[idx] = {
           ...payments[idx],
-          status: event === "transfer.success" ? "TRANSFERRED" : "SUCCESS",
+          status: nextStatus,
           channel: data.channel || payments[idx].channel,
           verifiedAt: new Date().toISOString(),
+          metadata: {
+            ...(payments[idx].metadata || {}),
+            webhookEvent: event,
+            transferCode: data.transfer_code || payments[idx].metadata?.transferCode,
+            webhookMessage: data.reason || data.gateway_response || undefined,
+          },
         };
         writeDbJson("payments.json", payments);
       }

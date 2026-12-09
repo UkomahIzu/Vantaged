@@ -19,7 +19,11 @@ import {
   DEMO_OWNER_PROJECTS,
   DEMO_PAST_CONTRACTS,
   OWNER_SEARCH_ITEMS,
+  type OwnerDemoProject,
+  type OwnerFolderProjectItem,
 } from '../data/ownerDashboardData';
+import type { BackendOwnerStage } from '@/lib/vantagedApi';
+import { OwnerProjectWorkspaceModal } from './OwnerProjectWorkspaceModal';
 import {
   CameraLogIcon,
   ChevronLeftIcon,
@@ -42,21 +46,40 @@ import {
 
 export function OwnerSearchBar() {
   const router = useRouter();
-  const { palette, isDemoMode } = useOwnerMobile();
+  const { palette, isDemoMode, liveActiveProjects, verifiedCompanies } = useOwnerMobile();
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
 
   const results = useMemo(() => {
-    const pool = OWNER_SEARCH_ITEMS.filter((item) => isDemoMode || !item.demoOnly);
+    const basePool = OWNER_SEARCH_ITEMS.filter((item) => isDemoMode || !item.demoOnly);
+    const livePool = isDemoMode
+      ? []
+      : [
+          ...liveActiveProjects.map((p) => ({
+            id: `live-proj-${p.id}`,
+            title: p.title,
+            subtitle: `${p.stageSubtitle} · ${p.progressPercent}% Verified`,
+            category: 'Project',
+            href: '/projects' as const,
+          })),
+          ...verifiedCompanies.map((c) => ({
+            id: `live-comp-${c.id}`,
+            title: c.name,
+            subtitle: `${c.category} · ${c.licenseNumber}`,
+            category: 'Builder',
+            href: '/find-companies' as const,
+          })),
+        ];
+    const pool = [...livePool, ...basePool];
     const q = query.trim().toLowerCase();
-    if (!q) return pool.slice(0, 4);
+    if (!q) return pool.slice(0, 5);
     return pool.filter(
       (i) =>
         i.title.toLowerCase().includes(q) ||
         i.subtitle.toLowerCase().includes(q) ||
         i.category.toLowerCase().includes(q)
     );
-  }, [query, isDemoMode]);
+  }, [query, isDemoMode, liveActiveProjects, verifiedCompanies]);
 
   return (
     <View style={styles.searchSection}>
@@ -326,13 +349,51 @@ export function OwnerQuickActionsGrid() {
 
 export function OwnerStatsSummarySection() {
   const router = useRouter();
-  const { palette, isDemoMode } = useOwnerMobile();
+  const {
+    palette,
+    isDemoMode,
+    liveActiveProjects,
+    stagesAwaitingApprovalCount,
+    rawProjects,
+    projectState,
+    livePayments,
+  } = useOwnerMobile();
+
+  const liveEscrowTotal = useMemo(() => {
+    let sum = 0;
+    for (const p of rawProjects) {
+      const ledger = projectState[`vantaged_escrow_ledger_${p.id}`];
+      if (Array.isArray(ledger)) {
+        for (const item of ledger) sum += Number(item?.amountNaira || 0);
+      }
+      const tranches = projectState[`vantaged_tranches_${p.id}`];
+      if (Array.isArray(tranches)) {
+        for (const t of tranches) {
+          if (t?.status === 'Paid to Builder') {
+            sum += Number(t?.amount || 0);
+          }
+        }
+      }
+    }
+    if (sum === 0 && livePayments.length > 0) {
+      for (const pay of livePayments) {
+        if (pay.purpose === 'escrow_deposit' && pay.status === 'SUCCESS') {
+          sum += Number(pay.amountNaira || 0);
+        }
+      }
+    }
+    return sum;
+  }, [rawProjects, projectState, livePayments]);
 
   const activeProjectsDisplay = isDemoMode
     ? DEMO_OWNER_PROJECTS.length.toString().padStart(2, '0')
-    : '00';
-  const awaitingApprovalDisplay = isDemoMode ? '01' : '00';
-  const totalEscrowDisplay = isDemoMode ? '₦701,746,000' : '₦0';
+    : liveActiveProjects.length.toString().padStart(2, '0');
+  const awaitingApprovalDisplay = isDemoMode
+    ? '01'
+    : stagesAwaitingApprovalCount.toString().padStart(2, '0');
+  const totalEscrowDisplay = isDemoMode
+    ? '₦701,746,000'
+    : `₦${liveEscrowTotal.toLocaleString('en-NG')}`;
 
   return (
     <View style={styles.statsRow}>
@@ -449,13 +510,84 @@ export function OwnerStatsSummarySection() {
 
 export function OwnerActiveProgressSection() {
   const router = useRouter();
-  const { palette, isDemoMode } = useOwnerMobile();
+  const {
+    palette,
+    isDemoMode,
+    liveActiveProjects,
+    projectState,
+    capacity,
+  } = useOwnerMobile();
   const [projectIndex, setProjectIndex] = useState(0);
   const [slideWidth, setSlideWidth] = useState(0);
   const [isInviteOpen, setIsInviteOpen] = useState(false);
+  const [workspaceProject, setWorkspaceProject] = useState<OwnerFolderProjectItem | null>(null);
   const carouselRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
-  const projects = isDemoMode ? DEMO_OWNER_PROJECTS : [];
+  const projects: OwnerDemoProject[] = useMemo(() => {
+    if (isDemoMode) return DEMO_OWNER_PROJECTS;
+    return liveActiveProjects.map((fp) => {
+      const rawStages = projectState[`vantaged_stages_${fp.id}`] as
+        | BackendOwnerStage[]
+        | undefined;
+      const stages = Array.isArray(rawStages) ? rawStages : [];
+      const activeStage =
+        stages.find((s) => s.status === 'Ready for Review') ||
+        stages.find((s) => s.status === 'In Progress') ||
+        stages[0];
+
+      const steps =
+        stages.length > 0
+          ? stages.slice(0, 5).map((s) => ({
+              label: s.title.split(/\s+/).slice(0, 2).join(' '),
+              progress:
+                s.status === 'Approved'
+                  ? 100
+                  : s.status === 'Ready for Review'
+                  ? 85
+                  : s.status === 'In Progress'
+                  ? 35
+                  : 0,
+              status: (s.status === 'Approved'
+                ? 'Completed'
+                : s.status === 'Ready for Review'
+                ? 'Awaiting approval'
+                : s.status === 'In Progress'
+                ? 'Active'
+                : 'Pending') as OwnerDemoProject['steps'][number]['status'],
+            }))
+          : [
+              { label: 'Stage 1', progress: fp.progressPercent, status: 'Active' as const },
+            ];
+
+      const reportedBonus = stages.some(
+        (s) => s.status === 'Ready for Review' || s.status === 'In Progress'
+      )
+        ? Math.min(100, fp.progressPercent + 10)
+        : fp.progressPercent;
+
+      return {
+        id: fp.id,
+        title: fp.title,
+        location: fp.location,
+        specs: fp.specs,
+        scopeTitle: activeStage
+          ? `Stage ${activeStage.stageNumber}: ${activeStage.title}`
+          : fp.currentScope,
+        scopeDescription:
+          activeStage?.description ||
+          'Geofenced site proofs, checklists, and milestone escrow protection active.',
+        contractorName: fp.contractor.name,
+        contractorRating: fp.contractor.rating,
+        milestonesCompleted: fp.milestonesCount,
+        assignedRep: fp.contractor.assignedRep,
+        verifiedPercent: fp.progressPercent,
+        reportedPercent: reportedBonus,
+        steps,
+      };
+    });
+  }, [isDemoMode, liveActiveProjects, projectState]);
+
+  const safeIndex = Math.min(projectIndex, Math.max(0, projects.length - 1));
 
   const goToSlide = (nextIdx: number) => {
     const clamped = Math.max(0, Math.min(projects.length - 1, nextIdx));
@@ -473,7 +605,7 @@ export function OwnerActiveProgressSection() {
     }
   };
 
-  if (!isDemoMode || projects.length === 0) {
+  if (projects.length === 0) {
     return (
       <View
         style={[
@@ -487,7 +619,8 @@ export function OwnerActiveProgressSection() {
               { backgroundColor: palette.brandSoftBg, borderColor: palette.brandSoftBorder },
             ]}>
             <Text style={[styles.kickerPillText, fontStyle('bold'), { color: palette.brandSoftText }]}>
-              PRIVATE OWNER · 1 PROJECT SLOT READY
+              {capacity.tierName.toUpperCase()} · {capacity.totalSlots} PROJECT SLOT
+              {capacity.totalSlots === 1 ? '' : 'S'} READY
             </Text>
           </View>
           <View style={styles.escrowInline}>
@@ -598,34 +731,34 @@ export function OwnerActiveProgressSection() {
               { backgroundColor: palette.brandSoftBg, borderColor: palette.brandSoftBorder },
             ]}>
             <Text style={[styles.counterBadgeText, fontStyle('extrabold'), { color: palette.brandSoftText }]}>
-              {projectIndex + 1}/{projects.length}
+              {safeIndex + 1}/{projects.length}
             </Text>
           </View>
         </View>
 
         <View style={styles.arrowPair}>
           <Pressable
-            disabled={projectIndex === 0}
-            onPress={() => goToSlide(projectIndex - 1)}
+            disabled={safeIndex === 0}
+            onPress={() => goToSlide(safeIndex - 1)}
             style={[
               styles.arrowBtn,
               {
                 backgroundColor: palette.surface,
                 borderColor: palette.border,
-                opacity: projectIndex === 0 ? 0.35 : 1,
+                opacity: safeIndex === 0 ? 0.35 : 1,
               },
             ]}>
             <ChevronLeftIcon color={palette.textPrimary} size={14} />
           </Pressable>
           <Pressable
-            disabled={projectIndex === projects.length - 1}
-            onPress={() => goToSlide(projectIndex + 1)}
+            disabled={safeIndex === projects.length - 1}
+            onPress={() => goToSlide(safeIndex + 1)}
             style={[
               styles.arrowBtn,
               {
                 backgroundColor: palette.surface,
                 borderColor: palette.border,
-                opacity: projectIndex === projects.length - 1 ? 0.35 : 1,
+                opacity: safeIndex === projects.length - 1 ? 0.35 : 1,
               },
             ]}>
             <ChevronRightIcon color={palette.textPrimary} size={14} />
@@ -649,8 +782,16 @@ export function OwnerActiveProgressSection() {
           decelerationRate="fast"
           onMomentumScrollEnd={handleMomentumEnd}>
           {projects.map((proj) => (
-            <View
+            <Pressable
               key={proj.id}
+              onPress={() => {
+                const liveMatch = liveActiveProjects.find((p) => p.id === proj.id);
+                if (liveMatch) {
+                  setWorkspaceProject(liveMatch);
+                } else {
+                  router.push('/projects');
+                }
+              }}
               style={slideWidth > 0 ? { width: slideWidth } : styles.slideFallback}>
               <Text style={[styles.projTitle, fontStyle('extrabold'), { color: palette.textPrimary }]}>
                 {proj.title}
@@ -722,7 +863,7 @@ export function OwnerActiveProgressSection() {
                   {proj.reportedPercent}% Reported Est.
                 </Text>
               </View>
-            </View>
+            </Pressable>
           ))}
         </ScrollView>
       </View>
@@ -730,7 +871,7 @@ export function OwnerActiveProgressSection() {
       {/* Interactive Swipe Pagination Dots */}
       <View style={styles.carouselDots}>
         {projects.map((p, idx) => {
-          const active = idx === projectIndex;
+          const active = idx === safeIndex;
           return (
             <Pressable
               key={p.id}
@@ -747,16 +888,47 @@ export function OwnerActiveProgressSection() {
           );
         })}
       </View>
+
+      {workspaceProject && (
+        <OwnerProjectWorkspaceModal
+          visible={!!workspaceProject}
+          mode="project"
+          project={workspaceProject}
+          onClose={() => setWorkspaceProject(null)}
+        />
+      )}
     </View>
   );
 }
 
 export function OwnerHistoryAndNotificationsSection() {
   const router = useRouter();
-  const { palette, isDemoMode } = useOwnerMobile();
+  const { palette, isDemoMode, liveContractHistory, liveNotifications } = useOwnerMobile();
 
-  const contracts = isDemoMode ? DEMO_PAST_CONTRACTS : [];
-  const notifications = isDemoMode ? DEMO_OWNER_NOTIFICATIONS : [];
+  const contracts = isDemoMode
+    ? DEMO_PAST_CONTRACTS
+    : liveContractHistory.map((h) => ({
+        id: h.id,
+        title: h.title,
+        location: h.location,
+        contractor: h.contractor.name,
+        totalValue: h.escrowAmount,
+        completedDate: h.lastUpdated || 'Completed',
+      }));
+
+  const notifications = isDemoMode
+    ? DEMO_OWNER_NOTIFICATIONS
+    : liveNotifications.slice(0, 5).map((n) => ({
+        id: n.id,
+        title: n.title,
+        subtitle: `${n.projectTitle} · ${n.description}`,
+        timestamp: n.timestamp,
+        tone: (n.category === 'escrow'
+          ? 'indigo'
+          : n.category === 'site'
+          ? 'green'
+          : 'orange') as 'orange' | 'green' | 'indigo',
+      }));
 
   return (
     <View style={styles.bottomStack}>

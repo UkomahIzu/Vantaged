@@ -1,0 +1,21 @@
+[
+  {
+    "id": "sh-1796077864190-8hx",
+    "token": "vnt-179565739739-cto8ac",
+    "url": "/s/vnt-179565739739-cto8ac",
+    "ownerId": "own-1795543463189",
+    "projectId": "proj-1795657397395",
+    "projectTitle": "nope",
+    "projectLocation": "Lekki Phase 1, Lagos",
+    "expiresInMinutes": 60,
+    "expiresAt": "2026-11-30T23:31:04.189Z",
+    "expiryLabel": "Expires in 1 hour",
+    "viewsCount": 2,
+    "activeViewers": {},
+    "recentViewHits": {},
+    "isRevoked": false,
+    "isDemo": false,
+    "createdAt": "2026-11-30T22:31:04.189Z",
+    "lastViewedAt": "2026-11-30T23:30:50.038Z"
+  }
+]

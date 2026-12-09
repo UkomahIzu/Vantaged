@@ -1,7 +1,8 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -10,6 +11,7 @@ import {
 } from 'react-native';
 import Svg, { Circle, Line, Path, Polyline } from 'react-native-svg';
 
+import { parseBudgetToNaira } from '@/lib/vantagedApi';
 import { fontStyle, useOwnerMobile } from '../context/OwnerMobileContext';
 import {
   DEMO_OWNER_PROJECT_SUMMARIES,
@@ -46,19 +48,141 @@ const CATEGORY_BREAKDOWN = [
 ];
 
 export function OwnerTransactionsPage() {
-  const { palette, isDemoMode } = useOwnerMobile();
+  const {
+    palette,
+    isDemoMode,
+    rawProjects,
+    projectState,
+    livePayments,
+    depositProjectEscrow,
+    isSyncing,
+    refreshAllData,
+  } = useOwnerMobile();
 
-  const [projectSummaries, setProjectSummaries] = useState<
+  const [demoSummaries, setDemoSummaries] = useState<
     OwnerMobileProjectFinancialSummary[]
-  >(isDemoMode ? DEMO_OWNER_PROJECT_SUMMARIES : []);
-  const [transactions, setTransactions] = useState<OwnerMobileTransactionItem[]>(
-    isDemoMode ? DEMO_OWNER_TRANSACTIONS : []
+  >(DEMO_OWNER_PROJECT_SUMMARIES);
+  const [demoTransactions, setDemoTransactions] = useState<OwnerMobileTransactionItem[]>(
+    DEMO_OWNER_TRANSACTIONS
   );
+  const [depositTargetProjectId, setDepositTargetProjectId] = useState<string>('');
+
+  const { liveSummaries, liveTxList } = useMemo(() => {
+    const summaries: OwnerMobileProjectFinancialSummary[] = [];
+    const txItems: OwnerMobileTransactionItem[] = [];
+
+    for (const p of rawProjects) {
+      const companyName = p.companyName || p.contractor?.name || 'Verified Builder';
+      const contractValue = parseBudgetToNaira(p.escrowAmount);
+      const tranches: any[] = Array.isArray(projectState[`vantaged_tranches_${p.id}`])
+        ? projectState[`vantaged_tranches_${p.id}`]
+        : [];
+      const ledger: any[] = Array.isArray(projectState[`vantaged_escrow_ledger_${p.id}`])
+        ? projectState[`vantaged_escrow_ledger_${p.id}`]
+        : [];
+
+      let disbursed = 0;
+      let inEscrow = 0;
+      let retainage = Math.round(contractValue * 0.05);
+
+      for (const t of tranches) {
+        if (t.id === 'trx-retention') {
+          retainage = Number(t.amount || retainage);
+          continue;
+        }
+        if (t.status === 'Paid to Builder') {
+          disbursed += Number(t.amount || 0);
+          txItems.push({
+            id: `tx-tr-${p.id}-${t.id}`,
+            reference: t.bankSessionId || `VTG-${p.id.slice(-4)}-${t.trancheNumber}`,
+            bankSessionId: t.bankSessionId || 'NIBSS-ESCROW',
+            projectId: p.id,
+            projectTitle: p.title,
+            contractorName: companyName,
+            stageTitle: t.stageLinked || t.title,
+            type: 'Work Payment',
+            amount: Number(t.amount || 0),
+            date: t.paidDate || 'Recently',
+            paymentMethod: t.paymentMethod || 'Vantaged Secure Escrow',
+            status: t.contractorConfirmed
+              ? 'Received by Builder'
+              : 'Sent – Builder to Confirm',
+            notes: t.notes || 'Stage milestone approved and released from escrow.',
+          });
+        } else if (t.status === 'Deposited on Vantaged' || t.status === 'Held in Escrow') {
+          inEscrow += Number(t.amount || 0);
+        }
+      }
+
+      let ledgerSum = 0;
+      for (const entry of ledger) {
+        const amt = Number(entry.amountNaira || 0);
+        ledgerSum += amt;
+        txItems.push({
+          id: entry.id || `tx-esc-${p.id}-${entry.reference}`,
+          reference: entry.reference || 'DEP-ESCROW',
+          bankSessionId: entry.reference || 'PAYSTACK-ESCROW',
+          projectId: p.id,
+          projectTitle: p.title,
+          contractorName: companyName,
+          stageTitle: 'Escrow Deposit for Upcoming Milestones',
+          type: 'Deposited on Vantaged',
+          amount: amt,
+          date: entry.fundedAt ? new Date(entry.fundedAt).toLocaleDateString() : 'Recently',
+          paymentMethod: entry.channel === 'card' ? 'Debit Card' : 'Bank Transfer (Vantaged Escrow)',
+          status: 'Deposited on Vantaged',
+          notes: `₦${amt.toLocaleString('en-NG')} deposited into secure project escrow.`,
+        });
+      }
+
+      if (ledgerSum > 0 && inEscrow === 0) {
+        inEscrow = Math.max(0, ledgerSum - disbursed);
+      }
+
+      summaries.push({
+        id: p.id,
+        title: p.title,
+        contractor: companyName,
+        currentContractValue: contractValue,
+        disbursedAmount: disbursed,
+        inEscrowAmount: inEscrow,
+        retainageAmount: retainage,
+      });
+    }
+
+    // Include any standalone escrow payments recorded in payments.json not already in ledger
+    const seenRefs = new Set(txItems.map((t) => t.reference));
+    for (const pay of livePayments) {
+      if (pay.purpose === 'escrow_deposit' && !seenRefs.has(pay.reference)) {
+        txItems.push({
+          id: pay.id,
+          reference: pay.reference,
+          bankSessionId: pay.reference,
+          projectId: pay.metadata?.projectId || 'escrow',
+          projectTitle: pay.metadata?.projectTitle || 'Project Escrow',
+          contractorName: pay.metadata?.companyName || 'Verified Builder',
+          stageTitle: 'Escrow Deposit',
+          type: 'Deposited on Vantaged',
+          amount: Number(pay.amountNaira || 0),
+          date: new Date(pay.createdAt).toLocaleDateString(),
+          paymentMethod: pay.channel || 'Paystack Escrow',
+          status: 'Deposited on Vantaged',
+          notes: `Verified deposit (${pay.reference}).`,
+        });
+      }
+    }
+
+    return { liveSummaries: summaries, liveTxList: txItems };
+  }, [rawProjects, projectState, livePayments]);
+
+  const projectSummaries = isDemoMode ? demoSummaries : liveSummaries;
+  const transactions = isDemoMode ? demoTransactions : liveTxList;
 
   useEffect(() => {
-    setProjectSummaries(isDemoMode ? DEMO_OWNER_PROJECT_SUMMARIES : []);
-    setTransactions(isDemoMode ? DEMO_OWNER_TRANSACTIONS : []);
-  }, [isDemoMode]);
+    if (!depositTargetProjectId && projectSummaries[0]?.id) {
+      setDepositTargetProjectId(projectSummaries[0].id);
+    }
+  }, [depositTargetProjectId, projectSummaries]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProjectFilter, setSelectedProjectFilter] = useState('All Buildings');
@@ -151,31 +275,149 @@ export function OwnerTransactionsPage() {
     (selectedTypeFilter !== 'All Payment Types' ? 1 : 0) +
     (selectedStatusFilter !== 'All Statuses' ? 1 : 0);
 
-  const handleExecuteDeposit = () => {
+  const monthlyChartData = useMemo(() => {
+    if (isDemoMode) {
+      return {
+        bars: MONTHLY_CHART_BARS,
+        hasAnyAmount: true,
+        avgLabel: '₦64.2M',
+      };
+    }
+
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const now = new Date();
+    const curMonthIdx = now.getMonth();
+
+    // Build 6 past/current months + 3 projected upcoming months
+    const slots: Array<{ label: string; amount: number; projected: boolean; current: boolean }> = [];
+    for (let offset = -5; offset <= 3; offset++) {
+      const mIdx = (curMonthIdx + offset + 12) % 12;
+      slots.push({
+        label: monthNames[mIdx],
+        amount: 0,
+        projected: offset > 0,
+        current: offset === 0,
+      });
+    }
+
+    // Populate actual live paid / deposited amounts into matching month (defaulting recent to current month)
+    for (const tx of transactions) {
+      if (tx.type === 'Work Payment' || tx.type === 'Extra Work Added' || tx.type === 'Final Holdback Released') {
+        const parsed = new Date(tx.date);
+        const matchLabel = !Number.isNaN(parsed.getTime())
+          ? monthNames[parsed.getMonth()]
+          : monthNames[curMonthIdx];
+        const slot = slots.find((s) => !s.projected && s.label === matchLabel) || slots[5];
+        slot.amount += Number(tx.amount || 0);
+      }
+    }
+
+    // Spread remaining unpaid contract balance across the next 3 projected months only if there is an active escrow/paid flow
+    const remainingScheduled = Math.max(0, totalCommittedBudget - totalDisbursed);
+    if (remainingScheduled > 0 && (totalDisbursed > 0 || totalInEscrow > 0)) {
+      const perProjected = Math.round(remainingScheduled / 3);
+      slots[6].amount = perProjected;
+      slots[7].amount = perProjected;
+      slots[8].amount = Math.max(0, remainingScheduled - perProjected * 2);
+    }
+
+    const maxAmount = Math.max(...slots.map((s) => s.amount), 0);
+    const hasAnyAmount = maxAmount > 0;
+    const paidMonths = slots.filter((s) => !s.projected && s.amount > 0);
+    const avgMonthly =
+      paidMonths.length > 0
+        ? Math.round(paidMonths.reduce((acc, s) => acc + s.amount, 0) / paidMonths.length)
+        : 0;
+
+    return {
+      bars: slots.map((s) => ({
+        label: s.label,
+        valueLabel: s.amount > 0 ? formatNairaShort(s.amount) : '₦0',
+        pct: hasAnyAmount && s.amount > 0 ? Math.max(12, Math.round((s.amount / maxAmount) * 88)) : 0,
+        projected: s.projected,
+        current: s.current,
+      })),
+      hasAnyAmount,
+      avgLabel: avgMonthly > 0 ? formatNairaShort(avgMonthly) : '₦0',
+    };
+  }, [isDemoMode, transactions, totalCommittedBudget, totalDisbursed, totalInEscrow]);
+
+  const categoryBreakdownItems = useMemo(() => {
+    if (isDemoMode) return CATEGORY_BREAKDOWN;
+
+    const workTotal = transactions
+      .filter((t) => t.type === 'Work Payment')
+      .reduce((acc, t) => acc + t.amount, 0);
+    const depositTotal = transactions
+      .filter((t) => t.type === 'Deposited on Vantaged')
+      .reduce((acc, t) => acc + t.amount, 0);
+    const extraTotal = transactions
+      .filter((t) => t.type === 'Extra Work Added')
+      .reduce((acc, t) => acc + t.amount, 0);
+    const holdbackTotal = transactions
+      .filter((t) => t.type === 'Final Holdback Released')
+      .reduce((acc, t) => acc + t.amount, 0);
+
+    const grandTotal = workTotal + depositTotal + extraTotal + holdbackTotal;
+    const pctOf = (amt: number) => (grandTotal > 0 ? Math.round((amt / grandTotal) * 100) : 0);
+
+    return [
+      {
+        label: 'Approved Milestone Work Payments',
+        pct: pctOf(workTotal),
+        amount: formatNairaShort(workTotal),
+        color: '#EF5F18',
+      },
+      {
+        label: 'Escrow Vault Deposits',
+        pct: pctOf(depositTotal),
+        amount: formatNairaShort(depositTotal),
+        color: '#261A66',
+      },
+      {
+        label: 'Extra Work / Variations Approved',
+        pct: pctOf(extraTotal),
+        amount: formatNairaShort(extraTotal),
+        color: '#5E4DB2',
+      },
+      {
+        label: 'Final Holdback Released',
+        pct: pctOf(holdbackTotal),
+        amount: formatNairaShort(holdbackTotal),
+        color: '#248246',
+      },
+    ];
+  }, [isDemoMode, transactions]);
+
+  const handleExecuteDeposit = async () => {
     const rawVal = depositAmountInput.replace(/[^0-9]/g, '');
     const parsedAmount = Math.max(10000, parseInt(rawVal, 10) || 25000000);
-    const targetProject = projectSummaries[0];
+    const targetProject =
+      projectSummaries.find((p) => p.id === depositTargetProjectId) || projectSummaries[0];
+
+    if (!isDemoMode) {
+      if (!targetProject) return;
+      const res = await depositProjectEscrow({
+        projectId: targetProject.id,
+        amountNaira: parsedAmount,
+        method: depositMethod,
+      });
+      if (res.ok) {
+        setLastDepositRef(res.reference || 'DEP-SYNCED');
+        setDepositStep('success');
+      }
+      return;
+    }
+
     const targetTitle = targetProject?.title || 'New Building Escrow';
     const newRef = `DEP-2026-${Math.floor(10000 + Math.random() * 90000)}`;
 
     if (targetProject) {
-      setProjectSummaries((prev) =>
-        prev.map((p, idx) =>
-          idx === 0 ? { ...p, inEscrowAmount: p.inEscrowAmount + parsedAmount } : p
+      setDemoSummaries((prev) =>
+        prev.map((p) =>
+          p.id === targetProject.id ? { ...p, inEscrowAmount: p.inEscrowAmount + parsedAmount } : p
         )
       );
-    } else {
-      setProjectSummaries([
-        {
-          id: `proj-${Date.now()}`,
-          title: targetTitle,
-          contractor: 'Verified Builder',
-          currentContractValue: parsedAmount,
-          disbursedAmount: 0,
-          inEscrowAmount: parsedAmount,
-          retainageAmount: 0,
-        },
-      ]);
     }
 
     const newTx: OwnerMobileTransactionItem = {
@@ -199,7 +441,7 @@ export function OwnerTransactionsPage() {
       )} deposited by owner into secure bank escrow.`,
     };
 
-    setTransactions((prev) => [newTx, ...prev]);
+    setDemoTransactions((prev) => [newTx, ...prev]);
     setLastDepositRef(newRef);
     setDepositStep('success');
   };
@@ -255,7 +497,14 @@ export function OwnerTransactionsPage() {
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}>
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isSyncing}
+            onRefresh={() => refreshAllData()}
+            tintColor={palette.brandOrange}
+          />
+        }>
         {/* 1. Page Header & Quick Actions */}
         <View style={styles.headerBlock}>
           <Text style={[styles.title, fontStyle('extrabold'), { color: palette.textPrimary }]}>
@@ -408,8 +657,8 @@ export function OwnerTransactionsPage() {
           </View>
 
           <View style={[styles.chartPlot, { borderBottomColor: palette.border }]}>
-            {MONTHLY_CHART_BARS.map((bar) => {
-              const hasData = projectSummaries.length > 0;
+            {monthlyChartData.bars.map((bar) => {
+              const hasBar = bar.pct > 0;
               return (
                 <View key={bar.label} style={styles.barCol}>
                   <Text
@@ -424,20 +673,20 @@ export function OwnerTransactionsPage() {
                           : palette.textMuted,
                       },
                     ]}>
-                    {hasData ? bar.valueLabel : '₦0'}
+                    {bar.valueLabel}
                   </Text>
                   <View style={styles.barTrack}>
                     <View
                       style={[
                         styles.barFill,
                         {
-                          height: hasData ? `${bar.pct}%` : 3,
-                          backgroundColor: !hasData
+                          height: hasBar ? `${bar.pct}%` : 3,
+                          backgroundColor: !hasBar
                             ? palette.border
                             : bar.projected
                             ? 'rgba(173, 165, 222, 0.55)'
                             : palette.brandOrange,
-                          borderTopWidth: hasData && bar.projected ? 2 : 0,
+                          borderTopWidth: hasBar && bar.projected ? 2 : 0,
                           borderTopColor: '#483699',
                         },
                       ]}
@@ -463,7 +712,7 @@ export function OwnerTransactionsPage() {
               * Estimated upcoming stage payouts
             </Text>
             <Text style={[styles.chartFootAvg, fontStyle('bold'), { color: palette.textPrimary }]}>
-              Avg/mo: {projectSummaries.length > 0 ? '₦64.2M' : '₦0'}
+              Avg/mo: {monthlyChartData.avgLabel}
             </Text>
           </View>
         </View>
@@ -482,8 +731,8 @@ export function OwnerTransactionsPage() {
           </Text>
 
           <View style={styles.breakdownList}>
-            {CATEGORY_BREAKDOWN.map((item) => {
-              const hasData = projectSummaries.length > 0;
+            {categoryBreakdownItems.map((item) => {
+              const hasBar = item.pct > 0;
               return (
                 <View key={item.label} style={styles.breakdownRow}>
                   <View style={styles.breakdownLabels}>
@@ -501,7 +750,7 @@ export function OwnerTransactionsPage() {
                         fontStyle('bold'),
                         { color: palette.textMuted },
                       ]}>
-                      {hasData ? `${item.pct}% (${item.amount})` : '0% (₦0)'}
+                      {hasBar ? `${item.pct}% (${item.amount})` : '0% (₦0)'}
                     </Text>
                   </View>
                   <View
@@ -513,7 +762,7 @@ export function OwnerTransactionsPage() {
                       style={[
                         styles.breakdownFill,
                         {
-                          width: hasData ? `${item.pct}%` : '0%',
+                          width: hasBar ? `${item.pct}%` : '0%',
                           backgroundColor: item.color,
                         },
                       ]}
@@ -838,6 +1087,40 @@ export function OwnerTransactionsPage() {
               </View>
             ) : (
               <View style={{ gap: 12 }}>
+                {projectSummaries.length > 0 && (
+                  <>
+                    <Text style={[styles.detailKey, fontStyle('bold'), { color: palette.textPrimary }]}>
+                      Target Project
+                    </Text>
+                    <View style={styles.optionChips}>
+                      {projectSummaries.map((p) => {
+                        const active = (depositTargetProjectId || projectSummaries[0]?.id) === p.id;
+                        return (
+                          <Pressable
+                            key={p.id}
+                            onPress={() => setDepositTargetProjectId(p.id)}
+                            style={[
+                              styles.optionChip,
+                              {
+                                backgroundColor: active ? palette.brandOrange : palette.surfaceSubtle,
+                                borderColor: active ? palette.brandOrange : palette.border,
+                              },
+                            ]}>
+                            <Text
+                              style={[
+                                styles.optionChipText,
+                                fontStyle('bold'),
+                                { color: active ? '#FFFFFF' : palette.textPrimary },
+                              ]}>
+                              {p.title}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </>
+                )}
+
                 <Text style={[styles.detailKey, fontStyle('bold'), { color: palette.textPrimary }]}>
                   Deposit Amount (NGN)
                 </Text>

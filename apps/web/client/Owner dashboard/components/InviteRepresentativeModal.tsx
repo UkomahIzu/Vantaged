@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import { VantagedSelect } from "./VantagedSelect";
+import { getOwnerScopedKey } from "../../../shared/vantagedAuth";
 
 export interface InviteRepFormData {
   name: string;
@@ -46,7 +48,8 @@ export function InviteRepresentativeModal({
     // Save to localStorage if possible
     if (typeof window !== "undefined") {
       try {
-        const saved = localStorage.getItem("vantaged_client_reps_list");
+        const scopedKey = getOwnerScopedKey("vantaged_client_reps_list");
+        const saved = localStorage.getItem(scopedKey);
         const list = saved ? JSON.parse(saved) : [];
         list.unshift({
           id: `rep-${Date.now()}`,
@@ -75,15 +78,15 @@ export function InviteRepresentativeModal({
             },
           ],
           permissions: {
-            viewProgress: true,
-            approveStages: true,
-            makePayments: false,
-            changeRequests: true,
-            messageContractor: true,
+            viewProgress: false,
+            approveStages: false,
+            managePayments: false,
+            changeRequests: false,
+            messageContractor: false,
             manageShareLinks: false,
             invitePeople: false,
-            maxEscrowLimit: 25,
-            maxChangeLimit: 10,
+            maxEscrowLimit: 0,
+            maxChangeLimit: 0,
           },
           recentAudits: [
             {
@@ -96,7 +99,7 @@ export function InviteRepresentativeModal({
             },
           ],
         });
-        localStorage.setItem("vantaged_client_reps_list", JSON.stringify(list));
+        localStorage.setItem(scopedKey, JSON.stringify(list));
         window.dispatchEvent(new Event("vantaged_storage_update"));
       } catch {
         // ignore
@@ -115,14 +118,14 @@ export function InviteRepresentativeModal({
     onClose();
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === "undefined") return null;
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       onClick={handleClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-xs font-sans select-none animate-in fade-in duration-150"
+      className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/45 backdrop-blur-xs font-sans select-none animate-in fade-in duration-150"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -266,6 +269,7 @@ export function InviteRepresentativeModal({
           </form>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

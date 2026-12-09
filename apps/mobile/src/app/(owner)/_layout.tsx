@@ -1,5 +1,5 @@
-import React from 'react';
-import { Tabs, usePathname } from 'expo-router';
+import React, { useEffect } from 'react';
+import { Tabs, usePathname, useRouter } from 'expo-router';
 
 import { OwnerMobileShell } from '@/pages/owner dashboard/components/OwnerMobileShell';
 import { useOwnerMobile } from '@/pages/owner dashboard/context/OwnerMobileContext';
@@ -18,8 +18,15 @@ function pathnameToNavId(pathname: string): OwnerNavId {
 
 export default function OwnerTabsLayout() {
   const pathname = usePathname();
-  const { palette } = useOwnerMobile();
+  const router = useRouter();
+  const { palette, isAuthHydrated, isAuthenticated, isDemoMode } = useOwnerMobile();
   const activeNav = pathnameToNavId(pathname);
+
+  useEffect(() => {
+    if (isAuthHydrated && !isAuthenticated && !isDemoMode) {
+      router.replace('/signin');
+    }
+  }, [isAuthHydrated, isAuthenticated, isDemoMode, router]);
 
   return (
     <OwnerMobileShell activeNav={activeNav}>

@@ -5,6 +5,10 @@ export const dynamic = "force-dynamic";
 
 const FILE = "projects.json";
 
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204 });
+}
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const ownerId = searchParams.get("ownerId");

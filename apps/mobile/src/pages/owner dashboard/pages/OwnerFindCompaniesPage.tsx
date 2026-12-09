@@ -1,8 +1,9 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Image,
   Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Switch,
@@ -50,22 +51,82 @@ const BRIEF_BUDGETS = [
 ] as const;
 
 export function OwnerFindCompaniesPage() {
-  const { palette, isDemoMode } = useOwnerMobile();
+  const {
+    palette,
+    isDemoMode,
+    verifiedCompanies,
+    liveBriefs,
+    liveIncomingRequests,
+    sendProjectBrief,
+    respondToIncomingRequest,
+    toggleFavoriteCompany,
+    isSyncing,
+    refreshAllData,
+  } = useOwnerMobile();
 
-  const [companies, setCompanies] = useState<OwnerMobileCompanyItem[]>(
-    isDemoMode ? DEMO_OWNER_COMPANIES : []
+  const [demoCompanies, setDemoCompanies] = useState<OwnerMobileCompanyItem[]>(
+    DEMO_OWNER_COMPANIES
   );
-  const [projectBriefs, setProjectBriefs] = useState<OwnerMobileProjectBrief[]>(
-    isDemoMode ? DEMO_OWNER_PROJECT_BRIEFS : []
+  const [demoBriefs, setDemoBriefs] = useState<OwnerMobileProjectBrief[]>(
+    DEMO_OWNER_PROJECT_BRIEFS
   );
-  const [incomingRequests, setIncomingRequests] = useState<
-    OwnerMobileIncomingCompanyRequest[]
-  >(isDemoMode ? DEMO_OWNER_INCOMING_REQUESTS : []);
+  const [demoIncoming, setDemoIncoming] = useState<OwnerMobileIncomingCompanyRequest[]>(
+    DEMO_OWNER_INCOMING_REQUESTS
+  );
+
+  const companies: OwnerMobileCompanyItem[] = useMemo(() => {
+    if (isDemoMode) {
+      const existingNames = new Set(verifiedCompanies.map((c) => c.name.toLowerCase()));
+      return [
+        ...verifiedCompanies,
+        ...demoCompanies.filter((d) => !existingNames.has(d.name.toLowerCase())),
+      ];
+    }
+    return verifiedCompanies;
+  }, [isDemoMode, verifiedCompanies, demoCompanies]);
+
+  const projectBriefs: OwnerMobileProjectBrief[] = useMemo(() => {
+    if (isDemoMode) return demoBriefs;
+    return liveBriefs.map((b) => ({
+      id: b.id,
+      companyId: b.companyId || '',
+      companyName: b.companyName || 'Verified Builder',
+      title: b.title,
+      category: b.category || 'Residential',
+      estimatedBudget: b.proposedBudget || b.estimatedBudget || b.budget || '₦150M',
+      location: b.location || 'Nigeria',
+      status: (b.status as OwnerMobileProjectBrief['status']) || 'Under Contractor Review',
+      dateSubmitted: b.dateSubmitted || b.sentAt || 'Recently',
+      description: b.description || b.notes || '',
+      proposedBudget: b.proposedBudget,
+      contractorNotes: b.contractorNotes,
+    }));
+  }, [isDemoMode, demoBriefs, liveBriefs]);
+
+  const incomingRequests: OwnerMobileIncomingCompanyRequest[] = useMemo(() => {
+    if (isDemoMode) return demoIncoming;
+    return liveIncomingRequests.map((r) => ({
+      id: r.id,
+      companyId: r.companyId || '',
+      companyName: r.companyName || 'Verified Builder',
+      directorName: r.directorName || 'Project Director',
+      ownerIdentifier: r.ownerIdentifier || r.ownerEmail || '',
+      title: r.title,
+      location: r.location || 'Nigeria',
+      category: r.category || 'Residential',
+      budget: r.budget || r.estimatedBudget || '₦150M',
+      notes: r.notes || r.description || '',
+      status:
+        r.status === 'Accepted'
+          ? 'Accepted'
+          : r.status === 'Declined'
+          ? 'Declined'
+          : 'Pending Owner Review',
+      sentAt: r.sentAt || 'Recently',
+    }));
+  }, [isDemoMode, demoIncoming, liveIncomingRequests]);
 
   useEffect(() => {
-    setCompanies(isDemoMode ? DEMO_OWNER_COMPANIES : []);
-    setProjectBriefs(isDemoMode ? DEMO_OWNER_PROJECT_BRIEFS : []);
-    setIncomingRequests(isDemoMode ? DEMO_OWNER_INCOMING_REQUESTS : []);
     setSelectedCompany(null);
   }, [isDemoMode]);
 
@@ -124,9 +185,13 @@ export function OwnerFindCompaniesPage() {
   );
 
   const handleToggleFavorite = (companyId: string) => {
-    setCompanies((prev) =>
-      prev.map((c) => (c.id === companyId ? { ...c, isFavorite: !c.isFavorite } : c))
-    );
+    if (isDemoMode && demoCompanies.some((c) => c.id === companyId)) {
+      setDemoCompanies((prev) =>
+        prev.map((c) => (c.id === companyId ? { ...c, isFavorite: !c.isFavorite } : c))
+      );
+    } else {
+      toggleFavoriteCompany(companyId);
+    }
   };
 
   const handleOpenBriefModal = (company: OwnerMobileCompanyItem) => {
@@ -141,39 +206,76 @@ export function OwnerFindCompaniesPage() {
     setIsBriefModalOpen(true);
   };
 
-  const handleSubmitBrief = () => {
+  const handleSubmitBrief = async () => {
     if (!briefTargetCompany || !briefTitle.trim()) return;
-    const newBrief: OwnerMobileProjectBrief = {
-      id: `brf-${Date.now()}`,
+    if (isDemoMode) {
+      const newBrief: OwnerMobileProjectBrief = {
+        id: `brf-${Date.now()}`,
+        companyId: briefTargetCompany.id,
+        companyName: briefTargetCompany.name,
+        title: briefTitle.trim(),
+        category: briefCategory,
+        estimatedBudget: briefBudget,
+        location: briefLocation.trim() || briefTargetCompany.location,
+        status: 'Under Contractor Review',
+        dateSubmitted: 'Just now',
+        description:
+          briefDescription.trim() || 'Project specifications submitted for milestone scoping.',
+      };
+      setDemoBriefs((prev) => [newBrief, ...prev]);
+      setIsBriefModalOpen(false);
+      setActiveTab('my-briefs');
+      return;
+    }
+
+    const res = await sendProjectBrief({
       companyId: briefTargetCompany.id,
       companyName: briefTargetCompany.name,
       title: briefTitle.trim(),
       category: briefCategory,
       estimatedBudget: briefBudget,
       location: briefLocation.trim() || briefTargetCompany.location,
-      status: 'Under Contractor Review',
-      dateSubmitted: 'Just now',
       description:
         briefDescription.trim() || 'Project specifications submitted for milestone scoping.',
-    };
-    setProjectBriefs((prev) => [newBrief, ...prev]);
+    });
     setIsBriefModalOpen(false);
     setActiveTab('my-briefs');
+    setIncomingToast(
+      res.ok
+        ? `Project brief "${briefTitle.trim()}" sent to ${briefTargetCompany.name}!`
+        : res.error || 'Could not send brief.'
+    );
+    setTimeout(() => setIncomingToast(null), 4000);
   };
 
-  const handleRespondToIncoming = (
+  const handleRespondToIncoming = async (
     req: OwnerMobileIncomingCompanyRequest,
     decision: 'Accepted' | 'Declined'
   ) => {
-    setIncomingRequests((prev) =>
-      prev.map((item) => (item.id === req.id ? { ...item, status: decision } : item))
-    );
+    if (isDemoMode) {
+      setDemoIncoming((prev) =>
+        prev.map((item) => (item.id === req.id ? { ...item, status: decision } : item))
+      );
+      setIncomingToast(
+        decision === 'Accepted'
+          ? `Accepted "${req.title}" from ${req.companyName}. Added to Active Projects!`
+          : `Declined project request "${req.title}".`
+      );
+      setTimeout(() => setIncomingToast(null), 3500);
+      return;
+    }
+
+    const rawReq = liveIncomingRequests.find((r) => r.id === req.id);
+    if (!rawReq) return;
+    const res = await respondToIncomingRequest(rawReq, decision);
     setIncomingToast(
-      decision === 'Accepted'
-        ? `Accepted "${req.title}" from ${req.companyName}. Added to Active Projects!`
-        : `Declined project request "${req.title}".`
+      res.ok
+        ? decision === 'Accepted'
+          ? `Accepted "${req.title}" from ${req.companyName}. Added to Active Projects!`
+          : `Declined project request "${req.title}".`
+        : res.error || 'Failed to update request.'
     );
-    setTimeout(() => setIncomingToast(null), 3500);
+    setTimeout(() => setIncomingToast(null), 4500);
   };
 
   const handleSendInvite = () => {
@@ -199,7 +301,14 @@ export function OwnerFindCompaniesPage() {
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}>
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isSyncing}
+            onRefresh={() => refreshAllData()}
+            tintColor={palette.brandOrange}
+          />
+        }>
         {/* Header & Toolbar */}
         <View style={styles.headerRow}>
           <View style={{ flex: 1, gap: 3 }}>

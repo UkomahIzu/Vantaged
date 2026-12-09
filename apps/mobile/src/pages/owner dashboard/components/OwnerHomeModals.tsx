@@ -35,6 +35,8 @@ interface MobileShareLink {
   expiryLabel: string;
   recipientEmail?: string;
   views: number;
+  activeViewersCount?: number;
+  isExpired?: boolean;
   revoked: boolean;
 }
 
@@ -66,14 +68,26 @@ export function ShareLinkModal({
   visible: boolean;
   onClose: () => void;
 }) {
-  const { palette, isDemoMode } = useOwnerMobile();
+  const {
+    palette,
+    isDemoMode,
+    liveActiveProjects,
+    liveShareLinks,
+    createLiveShareLink,
+    revokeLiveShareLink,
+    refreshAllData,
+  } = useOwnerMobile();
   const [tab, setTab] = useState<'create' | 'manage'>('create');
   const [selectedProjectIdx, setSelectedProjectIdx] = useState(0);
-  const [expiryDays, setExpiryDays] = useState<number | null>(30);
+  const [expiryMinutes, setExpiryMinutes] = useState<number | null>(30 * 24 * 60);
   const [recipientEmail, setRecipientEmail] = useState('');
-  const [links, setLinks] = useState<MobileShareLink[]>(INITIAL_SHARE_LINKS);
+  const [demoLinks, setDemoLinks] = useState<MobileShareLink[]>(INITIAL_SHARE_LINKS);
   const [createdBanner, setCreatedBanner] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const selectableProjects = isDemoMode
+    ? DEMO_OWNER_PROJECTS.map((p) => ({ id: p.id, title: p.title, location: p.location }))
+    : liveActiveProjects.map((p) => ({ id: p.id, title: p.title, location: p.location }));
 
   const handleCopyLink = async (id: string, url: string) => {
     await Clipboard.setStringAsync(url);
@@ -83,26 +97,43 @@ export function ShareLinkModal({
     }, 2000);
   };
 
-  const visibleLinks = isDemoMode
-    ? links.filter((l) => !l.revoked)
-    : links.filter((l) => !l.revoked && l.id.startsWith('sh-new-'));
+  const visibleLinks: MobileShareLink[] = isDemoMode
+    ? demoLinks.filter((l) => !l.revoked)
+    : liveShareLinks.filter((l) => !l.revoked);
 
-  const handleGenerate = () => {
-    const project = DEMO_OWNER_PROJECTS[selectedProjectIdx] ?? DEMO_OWNER_PROJECTS[0];
-    const token = `vnt-${Math.random().toString(36).slice(2, 8)}`;
-    const newItem: MobileShareLink = {
-      id: createLocalId('sh-new'),
-      projectTitle: isDemoMode ? project.title : 'My Construction Project',
-      url: `https://vantaged.app/s/${token}`,
-      expiryLabel: expiryDays ? `Expires in ${expiryDays} days` : 'Never expires',
+  const handleGenerate = async () => {
+    const project = selectableProjects[selectedProjectIdx] ?? selectableProjects[0];
+    if (!project) return;
+    if (isDemoMode) {
+      const token = `vnt-${Math.random().toString(36).slice(2, 8)}`;
+      const newItem: MobileShareLink = {
+        id: `sh-${Date.now()}`,
+        projectTitle: project.title,
+        url: `https://vantaged.app/s/${token}`,
+        expiryLabel: expiryMinutes ? `Expires in ${Math.round(expiryMinutes / 60)}h` : 'Never expires',
+        recipientEmail: recipientEmail.trim() || undefined,
+        views: 0,
+        revoked: false,
+      };
+      setDemoLinks((prev) => [newItem, ...prev]);
+      setRecipientEmail('');
+      setCreatedBanner(newItem.url);
+      setTab('manage');
+      return;
+    }
+
+    const created = await createLiveShareLink({
+      projectId: project.id,
+      projectTitle: project.title,
+      projectLocation: project.location,
+      expiresInMinutes: expiryMinutes,
       recipientEmail: recipientEmail.trim() || undefined,
-      views: 0,
-      revoked: false,
-    };
-    setLinks((prev) => [newItem, ...prev]);
-    setRecipientEmail('');
-    setCreatedBanner(newItem.url);
-    setTab('manage');
+    });
+    if (created) {
+      setRecipientEmail('');
+      setCreatedBanner(created.url);
+      setTab('manage');
+    }
   };
 
   const handleNativeShare = async (url: string, title: string) => {
@@ -166,7 +197,10 @@ export function ShareLinkModal({
               </Text>
             </Pressable>
             <Pressable
-              onPress={() => setTab('manage')}
+              onPress={() => {
+                setTab('manage');
+                refreshAllData();
+              }}
               style={[
                 styles.segmentBtn,
                 tab === 'manage' && {
@@ -192,30 +226,36 @@ export function ShareLinkModal({
                   SELECT PROJECT
                 </Text>
                 <View style={styles.chipWrap}>
-                  {DEMO_OWNER_PROJECTS.map((p, idx) => {
-                    const selected = selectedProjectIdx === idx;
-                    return (
-                      <Pressable
-                        key={p.id}
-                        onPress={() => setSelectedProjectIdx(idx)}
-                        style={[
-                          styles.choiceChip,
-                          {
-                            backgroundColor: selected ? palette.brandSoftBg : palette.surfaceSubtle,
-                            borderColor: selected ? palette.brandOrange : palette.border,
-                          },
-                        ]}>
-                        <Text
+                  {selectableProjects.length === 0 ? (
+                    <Text style={[styles.emptySub, fontStyle('regular'), { color: palette.textMuted }]}>
+                      No active projects yet. Start or accept a project first to generate a live share link.
+                    </Text>
+                  ) : (
+                    selectableProjects.map((p, idx) => {
+                      const selected = selectedProjectIdx === idx;
+                      return (
+                        <Pressable
+                          key={p.id}
+                          onPress={() => setSelectedProjectIdx(idx)}
                           style={[
-                            styles.choiceTxt,
-                            fontStyle('semibold'),
-                            { color: selected ? palette.brandSoftText : palette.textSecondary },
+                            styles.choiceChip,
+                            {
+                              backgroundColor: selected ? palette.brandSoftBg : palette.surfaceSubtle,
+                              borderColor: selected ? palette.brandOrange : palette.border,
+                            },
                           ]}>
-                          {p.title}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+                          <Text
+                            style={[
+                              styles.choiceTxt,
+                              fontStyle('semibold'),
+                              { color: selected ? palette.brandSoftText : palette.textSecondary },
+                            ]}>
+                            {p.title}
+                          </Text>
+                        </Pressable>
+                      );
+                    })
+                  )}
                 </View>
 
                 <Text style={[styles.fieldLabel, fontStyle('bold'), { color: palette.textPrimary }]}>
@@ -223,16 +263,18 @@ export function ShareLinkModal({
                 </Text>
                 <View style={styles.chipRow}>
                   {[
-                    { label: '7 Days', val: 7 },
-                    { label: '30 Days', val: 30 },
-                    { label: '90 Days', val: 90 },
+                    { label: '1 Hour', val: 60 },
+                    { label: '24 Hours', val: 24 * 60 },
+                    { label: '7 Days', val: 7 * 24 * 60 },
+                    { label: '30 Days', val: 30 * 24 * 60 },
+                    { label: '90 Days', val: 90 * 24 * 60 },
                     { label: 'Never', val: null },
                   ].map((opt) => {
-                    const active = expiryDays === opt.val;
+                    const active = expiryMinutes === opt.val;
                     return (
                       <Pressable
                         key={opt.label}
-                        onPress={() => setExpiryDays(opt.val)}
+                        onPress={() => setExpiryMinutes(opt.val)}
                         style={[
                           styles.smallChip,
                           {
@@ -351,8 +393,12 @@ export function ShareLinkModal({
                           </Text>
                         </Pressable>
                       </View>
-                      <Text style={[styles.linkMeta, fontStyle('regular'), { color: palette.textMuted }]}>
-                        {item.expiryLabel} · {item.views} views
+                      <Text style={[styles.linkMeta, fontStyle('regular'), { color: item.isExpired ? '#E11D48' : palette.textMuted }]}>
+                        {item.isExpired ? 'Expired' : item.expiryLabel} · {item.views} view
+                        {item.views === 1 ? '' : 's'}
+                        {item.activeViewersCount && item.activeViewersCount > 0
+                          ? ` · ● ${item.activeViewersCount} live now`
+                          : ''}
                         {item.recipientEmail ? ` · ${item.recipientEmail}` : ''}
                       </Text>
                       <View style={styles.linkActions}>
@@ -362,11 +408,15 @@ export function ShareLinkModal({
                           <Text style={[styles.miniBtnTxtWhite, fontStyle('bold')]}>Share Link</Text>
                         </Pressable>
                         <Pressable
-                          onPress={() =>
-                            setLinks((prev) =>
-                              prev.map((l) => (l.id === item.id ? { ...l, revoked: true } : l))
-                            )
-                          }
+                          onPress={() => {
+                            if (isDemoMode) {
+                              setDemoLinks((prev) =>
+                                prev.map((l) => (l.id === item.id ? { ...l, revoked: true } : l))
+                              );
+                            } else {
+                              revokeLiveShareLink(item.id);
+                            }
+                          }}
                           style={[
                             styles.miniBtnOutline,
                             { borderColor: palette.border, backgroundColor: palette.surface },
@@ -428,30 +478,53 @@ export function ContractorChatModal({
   visible: boolean;
   onClose: () => void;
 }) {
-  const { palette, isDemoMode } = useOwnerMobile();
-  const [messages, setMessages] = useState<MobileChatMessage[]>(DEMO_CHAT_MESSAGES);
-  const [customMessages, setCustomMessages] = useState<MobileChatMessage[]>([]);
+  const {
+    palette,
+    isDemoMode,
+    liveActiveProjects,
+    liveConversations,
+    sendChatMessage,
+    markConversationRead,
+  } = useOwnerMobile();
+  const [demoMessages, setDemoMessages] = useState<MobileChatMessage[]>(DEMO_CHAT_MESSAGES);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(
+    liveActiveProjects[0]?.id || liveConversations[0]?.projectId || ''
+  );
   const [draft, setDraft] = useState('');
   const chatScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
-  const displayed = isDemoMode ? messages : customMessages;
+  const effectiveProjectId =
+    selectedProjectId || liveActiveProjects[0]?.id || liveConversations[0]?.projectId || '';
 
-  const sendMessage = (textInput?: string) => {
+  const activeThread = liveConversations.find((c) => c.projectId === effectiveProjectId) || null;
+  const activeProject = liveActiveProjects.find((p) => p.id === effectiveProjectId) || null;
+
+  const displayed: MobileChatMessage[] = isDemoMode
+    ? demoMessages
+    : (activeThread?.messages || []).map((m) => ({
+        id: m.id,
+        sender: m.sender,
+        senderName: m.senderName,
+        text: m.text,
+        timestamp: m.timestamp,
+      }));
+
+  const sendMessage = async (textInput?: string) => {
     const content = (textInput ?? draft).trim();
     if (!content) return;
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const outgoing: MobileChatMessage = {
-      id: createLocalId('msg'),
-      sender: 'owner',
-      senderName: 'You',
-      text: content,
-      timestamp: now,
-    };
 
     if (isDemoMode) {
-      setMessages((prev) => [...prev, outgoing]);
+      const outgoing: MobileChatMessage = {
+        id: createLocalId('msg'),
+        sender: 'owner',
+        senderName: 'You',
+        text: content,
+        timestamp: now,
+      };
+      setDemoMessages((prev) => [...prev, outgoing]);
       setTimeout(() => {
-        setMessages((prev) => [
+        setDemoMessages((prev) => [
           ...prev,
           {
             id: createLocalId('reply'),
@@ -462,8 +535,11 @@ export function ContractorChatModal({
           },
         ]);
       }, 750);
-    } else {
-      setCustomMessages((prev) => [...prev, outgoing]);
+    } else if (effectiveProjectId) {
+      await sendChatMessage({ projectId: effectiveProjectId, text: content });
+      if (activeThread?.id) {
+        markConversationRead(activeThread.id).catch(() => {});
+      }
     }
     setDraft('');
   };
@@ -496,12 +572,21 @@ export function ContractorChatModal({
                 <Text
                   style={[styles.chatTitle, fontStyle('extrabold'), { color: palette.textPrimary }]}
                   numberOfLines={1}>
-                  {isDemoMode ? 'Engr. Chidi Okafor' : 'Site Contractor Thread'}
+                  {isDemoMode
+                    ? 'Engr. Chidi Okafor'
+                    : activeThread?.contractorName ||
+                      activeProject?.contractor.assignedRep ||
+                      'Site Contractor Thread'}
                 </Text>
                 <Text
                   style={[styles.chatSub, fontStyle('medium'), { color: palette.greenText }]}
                   numberOfLines={1}>
-                  ● {isDemoMode ? 'Apex Structure Ltd · Villa Victoria' : 'Verified project channel'}
+                  ●{' '}
+                  {isDemoMode
+                    ? 'Apex Structure Ltd · Villa Victoria'
+                    : activeProject
+                    ? `${activeProject.contractor.name} · ${activeProject.title}`
+                    : 'No active project thread yet'}
                 </Text>
               </View>
             </View>
@@ -514,6 +599,39 @@ export function ContractorChatModal({
               <Text style={[styles.closeTxt, fontStyle('bold'), { color: palette.textSecondary }]}>✕</Text>
             </Pressable>
           </View>
+
+          {!isDemoMode && liveActiveProjects.length > 1 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ maxHeight: 44, borderBottomWidth: 1, borderBottomColor: palette.borderSubtle }}
+              contentContainerStyle={{ paddingHorizontal: 12, paddingVertical: 8, gap: 6 }}>
+              {liveActiveProjects.map((p) => {
+                const active = p.id === effectiveProjectId;
+                return (
+                  <Pressable
+                    key={p.id}
+                    onPress={() => setSelectedProjectId(p.id)}
+                    style={[
+                      styles.smallChip,
+                      {
+                        backgroundColor: active ? palette.brandOrange : palette.surfaceSubtle,
+                        borderColor: active ? palette.brandOrange : palette.border,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        styles.smallChipTxt,
+                        fontStyle('bold'),
+                        { color: active ? '#FFFFFF' : palette.textSecondary },
+                      ]}>
+                      {p.title}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
 
           {/* Subtle Tinted Chat Canvas */}
           <ScrollView
@@ -675,7 +793,8 @@ export function InviteRepresentativeModal({
   visible: boolean;
   onClose: () => void;
 }) {
-  const { palette, isDemoMode } = useOwnerMobile();
+  const { palette, isDemoMode, liveActiveProjects, liveClientReps, saveClientReps } =
+    useOwnerMobile();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [roleTitle, setRoleTitle] = useState('');
@@ -684,10 +803,53 @@ export function InviteRepresentativeModal({
   const [discipline, setDiscipline] = useState<(typeof DISCIPLINES)[number]>('Structural & Civil');
   const [submittedName, setSubmittedName] = useState<string | null>(null);
 
-  const projects = isDemoMode ? DEMO_OWNER_PROJECTS : [];
+  const projects = isDemoMode
+    ? DEMO_OWNER_PROJECTS.map((p) => ({ id: p.id, title: p.title, location: p.location }))
+    : liveActiveProjects.map((p) => ({ id: p.id, title: p.title, location: p.location }));
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!name.trim() || !email.trim() || !projectName.trim()) return;
+    if (!isDemoMode) {
+      const matchedProject = projects.find((p) => p.title === projectName.trim());
+      const newRep = {
+        id: `rep-${Date.now()}`,
+        name: name.trim(),
+        title: roleTitle.trim() || 'Independent Client Representative',
+        discipline,
+        location: matchedProject?.location || 'Lagos, Nigeria',
+        state: 'Lagos',
+        stagesVerifiedCount: 0,
+        licenseNumber: 'Accreditation Verification Pending',
+        isVerified: false,
+        isFavorite: false,
+        isFeatured: false,
+        avatar:
+          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=160&h=160&fit=crop&crop=face',
+        email: email.trim(),
+        phone: '+234 800 000 0000',
+        status: 'Pending Invitation' as const,
+        mandateSummary: `Authorized client representative appointed to oversee milestones and quality assurance for ${projectName.trim()}.`,
+        assignedProjects: [
+          {
+            id: matchedProject?.id || `proj-${Date.now()}`,
+            title: projectName.trim(),
+            roleOnProject: roleTitle.trim() || 'Client Representative',
+            progressPercent: 0,
+            status: 'Active Construction',
+          },
+        ],
+        permissions: {
+          viewProgress: false,
+          approveStages: false,
+          managePayments: false,
+          changeRequests: false,
+          messageContractor: false,
+          manageShareLinks: false,
+          invitePeople: false,
+        },
+      };
+      await saveClientReps([newRep, ...liveClientReps]);
+    }
     setSubmittedName(name.trim());
   };
 
@@ -1205,10 +1367,26 @@ export function StopWorkNoticeModal({
   visible: boolean;
   onClose: () => void;
 }) {
-  const { palette } = useOwnerMobile();
+  const { palette, isDemoMode, liveActiveProjects, issueStopWorkNotice } = useOwnerMobile();
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(
+    liveActiveProjects[0]?.id || ''
+  );
   const [reason, setReason] = useState<(typeof STOP_REASONS)[number]>(STOP_REASONS[0]);
   const [notes, setNotes] = useState('');
   const [issued, setIssued] = useState(false);
+
+  const effectiveProjectId = selectedProjectId || liveActiveProjects[0]?.id || '';
+
+  const handleConfirm = async () => {
+    if (!isDemoMode && effectiveProjectId) {
+      await issueStopWorkNotice({
+        projectId: effectiveProjectId,
+        reason,
+        notes,
+      });
+    }
+    setIssued(true);
+  };
 
   const handleClose = () => {
     setIssued(false);
@@ -1257,6 +1435,40 @@ export function StopWorkNoticeModal({
               </View>
             ) : (
               <View style={styles.formGap}>
+                {!isDemoMode && liveActiveProjects.length > 0 && (
+                  <>
+                    <Text style={[styles.fieldLabel, fontStyle('bold'), { color: palette.textPrimary }]}>
+                      TARGET PROJECT SITE
+                    </Text>
+                    <View style={styles.chipWrap}>
+                      {liveActiveProjects.map((p) => {
+                        const active = p.id === effectiveProjectId;
+                        return (
+                          <Pressable
+                            key={p.id}
+                            onPress={() => setSelectedProjectId(p.id)}
+                            style={[
+                              styles.choiceChip,
+                              {
+                                backgroundColor: active ? '#FFF1F2' : palette.surfaceSubtle,
+                                borderColor: active ? '#E11D48' : palette.border,
+                              },
+                            ]}>
+                            <Text
+                              style={[
+                                styles.choiceTxt,
+                                fontStyle('semibold'),
+                                { color: active ? '#BE123C' : palette.textSecondary },
+                              ]}>
+                              {p.title}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </>
+                )}
+
                 <Text style={[styles.fieldLabel, fontStyle('bold'), { color: palette.textPrimary }]}>
                   REASON FOR SITE PAUSE
                 </Text>
@@ -1309,7 +1521,7 @@ export function StopWorkNoticeModal({
                 />
 
                 <Pressable
-                  onPress={() => setIssued(true)}
+                  onPress={handleConfirm}
                   style={[styles.primaryBtn, { backgroundColor: '#E11D48' }]}>
                   <Text style={[styles.primaryBtnTxt, fontStyle('bold')]}>
                     Confirm Stop-Work Notice
@@ -1335,25 +1547,43 @@ export function OwnerProfileModal({
   onClose: () => void;
 }) {
   const router = useRouter();
-  const { user, setUserProfile, palette, isDemoMode } = useOwnerMobile();
+  const { user, setUserProfile, updateOwnerProfile, palette, capacity, isDemoMode } =
+    useOwnerMobile();
   const [fullName, setFullName] = useState(user.fullName);
   const [email, setEmail] = useState(user.email);
-  const [phone, setPhone] = useState('+234 803 456 7890');
-  const [region, setRegion] = useState('Lagos State (Ikoyi / Lekki Corridor)');
+  const [phone, setPhone] = useState(user.phone || '+234 803 456 7890');
+  const [region, setRegion] = useState(user.stateRegion || 'Lagos State, Nigeria');
   const [isEditing, setIsEditing] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
 
-  const totalSlots = isDemoMode ? 3 : 1;
-  const activeCount = isDemoMode ? 3 : 0;
-  const tierName = isDemoMode ? 'Portfolio Investor' : 'Private Owner';
-  const tierPrice = isDemoMode ? '$49.99 / mo' : 'Free Forever';
+  const totalSlots = capacity.totalSlots;
+  const activeCount = capacity.usedSlots;
+  const tierName = capacity.tierName;
+  const tierPrice =
+    capacity.tierId === 'owner-estate'
+      ? '₦200,000 / mo'
+      : capacity.tierId === 'owner-portfolio'
+      ? '₦65,000 / mo'
+      : 'Free Forever';
   const pct = Math.min(100, totalSlots > 0 ? Math.round((activeCount / totalSlots) * 100) : 0);
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    const cleanName = fullName.trim() || user.fullName;
+    const cleanEmail = email.trim() || user.email;
     setUserProfile({
-      fullName: fullName.trim() || user.fullName,
-      email: email.trim() || user.email,
+      fullName: cleanName,
+      email: cleanEmail,
+      phone: phone.trim(),
+      stateRegion: region.trim(),
     });
+    if (!isDemoMode) {
+      await updateOwnerProfile({
+        fullName: cleanName,
+        newEmail: cleanEmail,
+        phone: phone.trim(),
+        stateRegion: region.trim(),
+      });
+    }
     setIsEditing(false);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2400);

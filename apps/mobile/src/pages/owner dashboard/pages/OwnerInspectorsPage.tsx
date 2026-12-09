@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Image,
   Modal,
@@ -57,18 +57,34 @@ function IconRadar({ color = '#D97706', size = 24 }: { color?: string; size?: nu
 }
 
 export function OwnerInspectorsPage() {
-  const { palette, isDemoMode } = useOwnerMobile();
+  const {
+    palette,
+    isDemoMode,
+    liveActiveProjects,
+    liveInspectionTickets,
+    saveInspectionTickets,
+  } = useOwnerMobile();
 
   const [inspectors, setInspectors] = useState<OwnerMobileInspectorItem[]>(
-    isDemoMode ? DEMO_OWNER_INSPECTORS : []
+    DEMO_OWNER_INSPECTORS
   );
-  const [tickets, setTickets] = useState<OwnerMobileInspectionTicket[]>(
-    isDemoMode ? DEMO_OWNER_INSPECTION_TICKETS : []
+  const [demoTickets, setDemoTickets] = useState<OwnerMobileInspectionTicket[]>(
+    DEMO_OWNER_INSPECTION_TICKETS
   );
 
+  const tickets = isDemoMode ? demoTickets : liveInspectionTickets;
+
+  const updateTickets = (
+    updater: (prev: OwnerMobileInspectionTicket[]) => OwnerMobileInspectionTicket[]
+  ) => {
+    if (isDemoMode) {
+      setDemoTickets(updater);
+    } else {
+      saveInspectionTickets(updater(liveInspectionTickets));
+    }
+  };
+
   useEffect(() => {
-    setInspectors(isDemoMode ? DEMO_OWNER_INSPECTORS : []);
-    setTickets(isDemoMode ? DEMO_OWNER_INSPECTION_TICKETS : []);
     setSelectedInspector(null);
   }, [isDemoMode]);
 
@@ -89,17 +105,21 @@ export function OwnerInspectorsPage() {
   const [targetInspector, setTargetInspector] =
     useState<OwnerMobileInspectorItem | null>(null);
 
-  const projectOptions = useMemo(
-    () =>
-      isDemoMode
-        ? DEMO_OWNER_FOLDER_PROJECTS.map((p) => p.title)
-        : ['No active projects yet'],
-    [isDemoMode]
-  );
+  const projectOptions = useMemo(() => {
+    if (isDemoMode) return DEMO_OWNER_FOLDER_PROJECTS.map((p) => p.title);
+    if (liveActiveProjects.length > 0) return liveActiveProjects.map((p) => p.title);
+    return ['No active projects yet'];
+  }, [isDemoMode, liveActiveProjects]);
 
   const [selectedProject, setSelectedProject] = useState(
-    DEMO_OWNER_FOLDER_PROJECTS[0]?.title || 'Lekki Phase 1 Luxury Villa'
+    projectOptions[0] || 'Lekki Phase 1 Luxury Villa'
   );
+
+  useEffect(() => {
+    if (projectOptions.length > 0 && !projectOptions.includes(selectedProject)) {
+      setSelectedProject(projectOptions[0]);
+    }
+  }, [projectOptions, selectedProject]);
   const [selectedStage, setSelectedStage] = useState<string>(STAGE_OPTIONS[0]);
   const [isProjectDropdownOpen, setIsProjectDropdownOpen] = useState(false);
   const [isStageDropdownOpen, setIsStageDropdownOpen] = useState(false);
@@ -149,7 +169,7 @@ export function OwnerInspectorsPage() {
       inspectorId: targetInspector?.id,
     };
 
-    setTickets((prev) => [newTicket, ...prev]);
+    updateTickets((prev) => [newTicket, ...prev]);
     setIsModalOpen(false);
     setSelectedInspector(null);
     setActiveTab('tickets');
@@ -157,7 +177,7 @@ export function OwnerInspectorsPage() {
 
     setTimeout(() => {
       const acceptedInspector = targetInspector || DEMO_OWNER_INSPECTORS[0];
-      setTickets((prev) =>
+      updateTickets((prev) =>
         prev.map((t) =>
           t.id === newId
             ? {
@@ -178,7 +198,7 @@ export function OwnerInspectorsPage() {
 
   const handleManualAcceptTicket = (ticketId: string) => {
     const engineer = DEMO_OWNER_INSPECTORS[0];
-    setTickets((prev) =>
+    updateTickets((prev) =>
       prev.map((t) =>
         t.id === ticketId
           ? {
@@ -197,7 +217,7 @@ export function OwnerInspectorsPage() {
   };
 
   const handleCancelTicket = (ticketId: string) => {
-    setTickets((prev) => prev.filter((t) => t.id !== ticketId));
+    updateTickets((prev) => prev.filter((t) => t.id !== ticketId));
     showToast('Inspection ticket cancelled.');
   };
 

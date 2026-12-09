@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { ProjectItem } from "./ProjectFolderCard";
 import { getActiveProjects } from "../pages/projects dashboard/projectStore";
 import { useDemoMode } from "../hooks/useDemoMode";
-import { getOwnerScopedKey } from "../../../shared/vantagedAuth";
+import { getOwnerSession } from "../../../shared/vantagedAuth";
 import {
   CONTRACTOR_SYNC_EVENT,
   SHARED_SYNC_EVENT,
@@ -18,44 +19,41 @@ export interface ShareLinkItem {
   projectLocation: string;
   token: string;
   url: string;
-  expiresInDays: number | null; // null = never
-  expiryDateStr: string;
+  expiresInMinutes: number | null;
+  expiresAt: string | null;
+  expiryLabel: string;
   createdAt: string;
   viewsCount: number;
+  activeViewersCount: number;
+  lastViewedAt?: string | null;
   recipientEmail?: string;
   isRevoked: boolean;
+  isExpired: boolean;
+  status: "active" | "revoked" | "expired";
+  isDemo?: boolean;
 }
 
-const DEFAULT_SHARE_LINKS: ShareLinkItem[] = [
-  {
-    id: "sh-1",
-    projectId: "proj-lekki",
-    projectTitle: "Lekki Phase 1 Luxury Villa",
-    projectLocation: "Plot 14, Admiralty Way, Lekki",
-    token: "vnt-lekki-4821a",
-    url: "/s/vnt-lekki-4821a",
-    expiresInDays: 30,
-    expiryDateStr: "Nov 18, 2026",
-    createdAt: "Oct 19, 2026",
-    viewsCount: 8,
-    recipientEmail: "emeka.okonkwo@gmail.com",
-    isRevoked: false,
-  },
-  {
-    id: "sh-2",
-    projectId: "proj-banana",
-    projectTitle: "Banana Island Horizon Penthouse",
-    projectLocation: "Zone C, Banana Island, Ikoyi",
-    token: "vnt-banana-7311b",
-    url: "/s/vnt-banana-7311b",
-    expiresInDays: 14,
-    expiryDateStr: "Nov 02, 2026",
-    createdAt: "Oct 18, 2026",
-    viewsCount: 3,
-    recipientEmail: "auditor@diasporainvest.com",
-    isRevoked: false,
-  },
+const EXPIRY_OPTIONS: Array<{ label: string; minutes: number | null }> = [
+  { label: "1 Hour", minutes: 60 },
+  { label: "24 Hours", minutes: 24 * 60 },
+  { label: "7 Days", minutes: 7 * 24 * 60 },
+  { label: "30 Days", minutes: 30 * 24 * 60 },
+  { label: "90 Days", minutes: 90 * 24 * 60 },
+  { label: "Never Expires", minutes: null },
 ];
+
+function formatRemaining(expiresAt: string | null, isExpired: boolean): string {
+  if (!expiresAt) return "Never expires";
+  if (isExpired) return "Expired";
+  const diffMs = new Date(expiresAt).getTime() - Date.now();
+  if (diffMs <= 0) return "Expired";
+  const totalMins = Math.floor(diffMs / 60000);
+  if (totalMins < 60) return `Expires in ${Math.max(1, totalMins)}m`;
+  const hours = Math.floor(totalMins / 60);
+  if (hours < 24) return `Expires in ${hours}h ${totalMins % 60}m`;
+  const days = Math.floor(hours / 24);
+  return `Expires in ${days}d ${hours % 24}h`;
+}
 
 interface ShareLinkModalProps {
   isOpen: boolean;
@@ -72,24 +70,39 @@ export function ShareLinkModal({
   const [activeProjects, setActiveProjects] = useState<ProjectItem[]>([]);
   const [activeTab, setActiveTab] = useState<"create" | "manage">("create");
   const [selectedProjectId, setSelectedProjectId] = useState<string>(defaultProjectId || "");
-  const [expiryOption, setExpiryOption] = useState<number | null>(30); // 7, 30, 90, null (never)
+  const [expiryMinutes, setExpiryMinutes] = useState<number | null>(30 * 24 * 60);
   const [recipientEmail, setRecipientEmail] = useState("");
-  const [copyFeedback, setCopyFeedback] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [origin, setOrigin] = useState("");
+  const [isCreating, setIsCreating] = useState(false);
 
   const [shareLinks, setShareLinks] = useState<ShareLinkItem[]>([]);
   const [recentlyCreatedLink, setRecentlyCreatedLink] = useState<ShareLinkItem | null>(null);
 
-  const shareLinksStorageKey = isDemoMode
-    ? "vantaged_active_share_links"
-    : getOwnerScopedKey("vantaged_active_share_links");
+  const fetchLinksFromServer = useCallback(async () => {
+    if (typeof window === "undefined") return;
+    try {
+      const session = getOwnerSession();
+      const qs = new URLSearchParams();
+      if (session?.userId && !isDemoMode) qs.set("ownerId", session.userId);
+      if (isDemoMode) qs.set("includeDemo", "true");
+      const res = await fetch(`/api/share-links?${qs.toString()}`, { cache: "no-store" });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.success && Array.isArray(json.data)) {
+          setShareLinks(json.data);
+        }
+      }
+    } catch {
+      // ignore transient network error
+    }
+  }, [isDemoMode]);
 
-  // Load real user projects & saved share links whenever modal opens or projects/demo mode change
   useEffect(() => {
-    const syncData = () => {
+    if (!isOpen) return;
+    const syncProjects = () => {
       if (typeof window === "undefined") return;
       setOrigin(window.location.origin);
-
       const userProjects = getActiveProjects();
       setActiveProjects(userProjects);
       setSelectedProjectId((prev) => {
@@ -101,102 +114,86 @@ export function ShareLinkModal({
         }
         return userProjects[0]?.id || "";
       });
-
-      const saved = localStorage.getItem(shareLinksStorageKey);
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setShareLinks(parsed);
-            return;
-          }
-        } catch {}
-      }
-      setShareLinks(isDemoMode ? DEFAULT_SHARE_LINKS : []);
     };
 
-    syncData();
-    window.addEventListener(SHARED_SYNC_EVENT, syncData);
-    window.addEventListener(CONTRACTOR_SYNC_EVENT, syncData);
-    window.addEventListener("vantaged_demo_toggle", syncData);
-    window.addEventListener("storage", syncData);
+    syncProjects();
+    fetchLinksFromServer();
+
+    // Poll every 5s while modal is open so active viewers, total views, and expiry update live
+    const poll = setInterval(fetchLinksFromServer, 5000);
+
+    window.addEventListener(SHARED_SYNC_EVENT, syncProjects);
+    window.addEventListener(CONTRACTOR_SYNC_EVENT, syncProjects);
+    window.addEventListener("vantaged_demo_toggle", syncProjects);
+    window.addEventListener("storage", syncProjects);
     return () => {
-      window.removeEventListener(SHARED_SYNC_EVENT, syncData);
-      window.removeEventListener(CONTRACTOR_SYNC_EVENT, syncData);
-      window.removeEventListener("vantaged_demo_toggle", syncData);
-      window.removeEventListener("storage", syncData);
+      clearInterval(poll);
+      window.removeEventListener(SHARED_SYNC_EVENT, syncProjects);
+      window.removeEventListener(CONTRACTOR_SYNC_EVENT, syncProjects);
+      window.removeEventListener("vantaged_demo_toggle", syncProjects);
+      window.removeEventListener("storage", syncProjects);
     };
-  }, [isOpen, isDemoMode, defaultProjectId, shareLinksStorageKey]);
-
-  const persistLinks = (next: ShareLinkItem[]) => {
-    setShareLinks(next);
-    if (typeof window !== "undefined") {
-      try {
-        localStorage.setItem(shareLinksStorageKey, JSON.stringify(next));
-        // Also mirror to global key so PublicShareLinkPage (/s/[token]) can resolve any newly generated token
-        const globalRaw = localStorage.getItem("vantaged_active_share_links");
-        const globalList: ShareLinkItem[] = globalRaw ? JSON.parse(globalRaw) : [];
-        const byToken = new Map<string, ShareLinkItem>();
-        for (const l of globalList) if (l?.token) byToken.set(l.token, l);
-        for (const l of next) if (l?.token) byToken.set(l.token, l);
-        localStorage.setItem("vantaged_active_share_links", JSON.stringify(Array.from(byToken.values())));
-      } catch {}
-    }
-  };
+  }, [isOpen, isDemoMode, defaultProjectId, fetchLinksFromServer]);
 
   const selectedProject = useMemo(
     () => activeProjects.find((p) => p.id === selectedProjectId) || activeProjects[0] || null,
     [activeProjects, selectedProjectId]
   );
 
-  const handleGenerateLink = (e: React.FormEvent) => {
+  const visibleLinks = useMemo(
+    () => shareLinks.filter((l) => !l.isRevoked),
+    [shareLinks]
+  );
+
+  const activeCount = useMemo(
+    () => visibleLinks.filter((l) => !l.isExpired).length,
+    [visibleLinks]
+  );
+
+  const handleGenerateLink = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedProject) return;
-    const now = new Date();
-    const expiryDate = expiryOption
-      ? new Date(now.getTime() + expiryOption * 24 * 60 * 60 * 1000).toLocaleDateString("en-US", {
-          month: "short",
-          day: "numeric",
-          year: "numeric",
-        })
-      : "Never expires";
-
-    const slug = selectedProject.id.replace("proj-", "");
-    const randomHex = Math.random().toString(36).substring(2, 7);
-    const token = `vnt-${slug}-${randomHex}`;
-
-    const newLink: ShareLinkItem = {
-      id: `sh-${Date.now()}`,
-      projectId: selectedProject.id,
-      projectTitle: selectedProject.title,
-      projectLocation: selectedProject.location,
-      token,
-      url: `/s/${token}`,
-      expiresInDays: expiryOption,
-      expiryDateStr: expiryDate,
-      createdAt: "Today",
-      viewsCount: 0,
-      recipientEmail: recipientEmail.trim() || undefined,
-      isRevoked: false,
-    };
-
-    const next = [newLink, ...shareLinks];
-    persistLinks(next);
-    setRecentlyCreatedLink(newLink);
+    if (!selectedProject || isCreating) return;
+    setIsCreating(true);
+    try {
+      const session = getOwnerSession();
+      const res = await fetch("/api/share-links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ownerId: session?.userId,
+          projectId: selectedProject.id,
+          projectTitle: selectedProject.title,
+          projectLocation: selectedProject.location,
+          expiresInMinutes: expiryMinutes,
+          recipientEmail: recipientEmail.trim() || undefined,
+          isDemo: isDemoMode,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json?.success && json.data) {
+        const created = json.data as ShareLinkItem;
+        setShareLinks((prev) => [created, ...prev]);
+        setRecentlyCreatedLink(created);
+        setRecipientEmail("");
+      }
+    } finally {
+      setIsCreating(false);
+    }
   };
 
-  const handleCopyLink = (urlToCopy?: string) => {
-    const target = urlToCopy || (recentlyCreatedLink ? `${origin || "https://vantaged.com"}${recentlyCreatedLink.url}` : "");
-    if (navigator?.clipboard && target) {
-      navigator.clipboard.writeText(target);
+  const handleCopyLink = (id: string, urlToCopy: string) => {
+    if (navigator?.clipboard && urlToCopy) {
+      navigator.clipboard.writeText(urlToCopy);
     }
-    setCopyFeedback(true);
-    setTimeout(() => setCopyFeedback(false), 2500);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2200);
   };
 
   const handleOpenPreview = (urlToOpen?: string) => {
-    const targetUrl = urlToOpen || recentlyCreatedLink?.url || `/s/vnt-lekki-4821a`;
-    window.open(targetUrl, "_blank");
+    const targetUrl = urlToOpen || recentlyCreatedLink?.url;
+    if (targetUrl) {
+      window.open(targetUrl, "_blank");
+    }
   };
 
   const handleSendToGmail = (linkToShare?: ShareLinkItem) => {
@@ -204,38 +201,96 @@ export function ShareLinkModal({
     if (!targetLink) return;
 
     const fullUrl = `${origin || "https://vantaged.com"}${targetLink.url}`;
-    const subject = encodeURIComponent(
-      `Live Building Progress: ${targetLink.projectTitle} on Vantaged`
-    );
-    const body = encodeURIComponent(
-      `Hello,\n\nHere is your private, view-only observer link to follow the live construction progress for ${targetLink.projectTitle} on Vantaged:\n\n${fullUrl}\n\nThis link allows you to review verified stage photos, GPS-verified inspection checklists, and construction milestones in real time.\n\n(Note: Private financial accounts and internal communications remain protected).\n\nBest regards.`
-    );
-    const toParam = targetLink.recipientEmail ? `&to=${encodeURIComponent(targetLink.recipientEmail)}` : "";
-    const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1${toParam}&su=${subject}&body=${body}`;
+    const session = getOwnerSession();
+    const senderName = session?.fullName?.trim() || "Project Owner";
+    const matchedProject = activeProjects.find((p) => p.id === targetLink.projectId);
+    const progressLine = matchedProject
+      ? `${matchedProject.progressPercent}% verified completion`
+      : "Live verified milestone tracking";
+    const expiryLine = targetLink.expiresAt
+      ? `Valid until ${new Date(targetLink.expiresAt).toLocaleString("en-NG", {
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        })}`
+      : "Open-ended observer access (revocable at any time)";
 
+    const recipientRaw = targetLink.recipientEmail?.trim() || "";
+    const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientRaw);
+    const greeting =
+      recipientRaw && !isEmail
+        ? `Dear ${recipientRaw.replace(/^for\s+/i, "")},`
+        : "Hello,";
+
+    const subject = encodeURIComponent(
+      `[Vantaged Live Progress] ${targetLink.projectTitle} — Verified Site Observer Access`
+    );
+
+    const emailBodyText = [
+      greeting,
+      "",
+      `I am pleased to share private, read-only observer access to the live construction progress of ${targetLink.projectTitle} (${targetLink.projectLocation}) on Vantaged.`,
+      "",
+      "PROJECT SNAPSHOT",
+      `• Project: ${targetLink.projectTitle}`,
+      `• Location: ${targetLink.projectLocation}`,
+      `• Current Status: ${progressLine}`,
+      `• Link Access Window: ${expiryLine}`,
+      "",
+      "VIEW LIVE PROGRESS REPORT",
+      fullUrl,
+      "",
+      "WHAT YOU CAN INSPECT",
+      "• Stage-by-stage milestone roadmap and verified completion percentage",
+      "• GPS-stamped site proof photography and inspection notes",
+      "• Real-time site inspection checklists and activity timeline",
+      "",
+      "PRIVACY & SECURITY NOTE",
+      "This observer link is strictly read-only. Private escrow accounts, payment records, contracts, and internal contractor correspondence remain protected and are never exposed.",
+      "",
+      "Warm regards,",
+      senderName,
+      "Shared via Vantaged — Verified Construction Transparency",
+    ].join("\n");
+
+    const body = encodeURIComponent(emailBodyText);
+    const toParam = isEmail ? `&to=${encodeURIComponent(recipientRaw)}` : "";
+    const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1${toParam}&su=${subject}&body=${body}`;
     window.open(gmailUrl, "_blank");
   };
 
-  const handleRevokeLink = (id: string) => {
-    if (confirm("Are you sure you want to revoke this link? Anyone holding this link will immediately lose access.")) {
-      const next = shareLinks.map((l) =>
-        l.id === id ? { ...l, isRevoked: true } : l
-      );
-      persistLinks(next);
-      if (recentlyCreatedLink?.id === id) {
-        setRecentlyCreatedLink(null);
-      }
+  const handleRevokeLink = async (id: string) => {
+    if (
+      !confirm(
+        "Revoke this observer link? Anyone currently viewing or holding this URL will immediately lose access."
+      )
+    ) {
+      return;
     }
+    setShareLinks((prev) =>
+      prev.map((l) => (l.id === id ? { ...l, isRevoked: true, status: "revoked" } : l))
+    );
+    if (recentlyCreatedLink?.id === id) {
+      setRecentlyCreatedLink(null);
+    }
+    await fetch("/api/share-links", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, isRevoked: true }),
+    }).catch(() => {});
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === "undefined") return null;
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/45 backdrop-blur-xs font-sans select-none animate-in fade-in duration-150"
+      className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-4 bg-black/45 backdrop-blur-xs font-sans select-none animate-in fade-in duration-150"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -256,7 +311,7 @@ export function ShareLinkModal({
                 Share Live Building Progress
               </h2>
               <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)]">
-                Create a secure, read-only link for family or lenders
+                Create a secure, expiring read-only observer link for family or lenders
               </p>
             </div>
           </div>
@@ -274,13 +329,11 @@ export function ShareLinkModal({
           </button>
         </div>
 
-        {/* ── Segmented Tabs: Create New vs Active Links ── */}
+        {/* ── Segmented Tabs ── */}
         <div className="px-5 sm:px-6 pt-3 pb-2 border-b border-[var(--vt-color-border-default,#E2E0EC)] flex items-center gap-2 bg-white">
           <button
             type="button"
-            onClick={() => {
-              setActiveTab("create");
-            }}
+            onClick={() => setActiveTab("create")}
             className={`pb-2 px-3 text-xs font-bold transition-all border-b-2 cursor-pointer ${
               activeTab === "create"
                 ? "border-[var(--vt-color-orange-500,#EF5F18)] text-[var(--vt-color-orange-700,#B33C08)]"
@@ -292,25 +345,27 @@ export function ShareLinkModal({
 
           <button
             type="button"
-            onClick={() => setActiveTab("manage")}
+            onClick={() => {
+              setActiveTab("manage");
+              fetchLinksFromServer();
+            }}
             className={`pb-2 px-3 text-xs font-bold transition-all border-b-2 cursor-pointer flex items-center gap-1.5 ${
               activeTab === "manage"
                 ? "border-[var(--vt-color-orange-500,#EF5F18)] text-[var(--vt-color-orange-700,#B33C08)]"
                 : "border-transparent text-[var(--vt-color-neutral-500,#7C7894)] hover:text-[var(--vt-color-indigo-900,#261A66)]"
             }`}
           >
-            <span>Active Links</span>
+            <span>Manage Links</span>
             <span className="px-1.5 py-0.2 rounded-full bg-[var(--vt-color-neutral-100,#EFEEF5)] text-[var(--vt-color-neutral-700,#46425F)] text-[10px] font-bold">
-              {shareLinks.filter((l) => !l.isRevoked).length}
+              {activeCount}
             </span>
           </button>
         </div>
 
-        {/* ── Modal Body (Scrollable) ── */}
+        {/* ── Modal Body ── */}
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 flex flex-col gap-5 text-xs text-[var(--vt-color-neutral-700,#46425F)]">
           {activeTab === "create" ? (
             recentlyCreatedLink ? (
-              /* SUCCESS / CREATED LINK STATE */
               <div className="flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-150">
                 <div className="p-4 rounded-xl bg-[var(--vt-color-green-50,#E9F6EC)] border border-[var(--vt-color-green-200,#BCE5C8)] flex items-start gap-3">
                   <div className="w-8 h-8 rounded-full bg-[var(--vt-color-green-600,#248246)] text-white flex items-center justify-center shrink-0 font-bold text-sm">
@@ -318,110 +373,89 @@ export function ShareLinkModal({
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-[var(--vt-color-green-900,#0E3C21)]">
-                      Unique Share Link Created & Saved!
+                      Live Observer Link Created &amp; Active!
                     </h3>
                     <p className="text-xs text-[var(--vt-color-green-800,#134E2C)] mt-0.5">
-                      This link has been committed and stored in your <strong>Active Links</strong> list.
+                      Views and expiration are tracked in real time across web and mobile.
                     </p>
                   </div>
                 </div>
 
-                {/* Project Details Banner */}
-                <div className="p-3.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between">
+                <div className="p-3.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
                   <div>
                     <p className="font-bold text-xs text-[var(--vt-color-indigo-900,#261A66)]">
                       {recentlyCreatedLink.projectTitle}
                     </p>
                     <p className="text-[11px] text-[var(--vt-color-neutral-500,#7C7894)] mt-0.5">
-                      {recentlyCreatedLink.projectLocation} · Expires: <strong>{recentlyCreatedLink.expiryDateStr}</strong>
+                      {recentlyCreatedLink.projectLocation} ·{" "}
+                      <strong>
+                        {formatRemaining(recentlyCreatedLink.expiresAt, recentlyCreatedLink.isExpired)}
+                      </strong>
                     </p>
                   </div>
-                  <span className="px-2 py-0.5 rounded-full bg-white text-[var(--vt-color-orange-700,#B33C08)] border border-[var(--vt-color-orange-200,#FDCAA9)] text-[10.5px] font-bold">
+                  <span className="px-2 py-0.5 rounded-full bg-white text-[var(--vt-color-orange-700,#B33C08)] border border-[var(--vt-color-orange-200,#FDCAA9)] text-[10.5px] font-bold shrink-0">
                     View-only
                   </span>
                 </div>
 
-                {/* Unique URL & Copy Link Button */}
                 <div>
                   <label className="block text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)] mb-1.5">
                     Your Unique Observer Link:
                   </label>
                   <div className="flex items-center gap-2">
                     <div className="flex-1 h-9 px-3 rounded-lg bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center overflow-hidden font-mono text-[11px] text-[var(--vt-color-indigo-900,#261A66)]">
-                      <span className="truncate">{origin || "https://vantaged.com"}{recentlyCreatedLink.url}</span>
+                      <span className="truncate">
+                        {origin || "https://vantaged.com"}
+                        {recentlyCreatedLink.url}
+                      </span>
                     </div>
 
                     <button
                       type="button"
-                      onClick={() => handleCopyLink()}
+                      onClick={() =>
+                        handleCopyLink(
+                          recentlyCreatedLink.id,
+                          `${origin || "https://vantaged.com"}${recentlyCreatedLink.url}`
+                        )
+                      }
                       className={`h-9 px-3.5 rounded-lg font-bold text-xs transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer shrink-0 ${
-                        copyFeedback
+                        copiedId === recentlyCreatedLink.id
                           ? "bg-[var(--vt-color-green-600,#248246)] text-white"
                           : "bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white"
                       }`}
                     >
-                      {copyFeedback ? (
-                        <>
-                          <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                            <polyline points="20 6 9 17 4 12" />
-                          </svg>
-                          <span>Copied!</span>
-                        </>
-                      ) : (
-                        <>
-                          <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                          </svg>
-                          <span>Copy Link</span>
-                        </>
-                      )}
+                      {copiedId === recentlyCreatedLink.id ? "✓ Copied!" : "Copy Link"}
                     </button>
 
                     <button
                       type="button"
-                      onClick={() => handleOpenPreview()}
-                      title="Open live view in new tab"
+                      onClick={() => handleOpenPreview(recentlyCreatedLink.url)}
                       className="h-9 px-3 rounded-lg bg-white hover:bg-[var(--vt-color-neutral-100,#EFEEF5)] border border-[var(--vt-color-border-default,#E2E0EC)] text-[var(--vt-color-indigo-900,#261A66)] font-bold text-xs transition-all flex items-center gap-1 cursor-pointer shrink-0"
                     >
-                      <span>Preview</span>
-                      <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                        <polyline points="15 3 21 3 21 9" />
-                        <line x1="10" y1="14" x2="21" y2="3" />
-                      </svg>
+                      <span>Preview ↗</span>
                     </button>
                   </div>
                 </div>
 
-                {/* Send via Gmail Direct */}
-                <div className="pt-3 border-t border-[var(--vt-color-border-default,#E2E0EC)] flex flex-col gap-2">
-                  <span className="text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)]">
-                    Share directly with someone:
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleSendToGmail()}
-                      className="flex-1 h-9 px-4 rounded-lg bg-[#EA4335] hover:bg-[#D93025] text-white font-bold text-xs transition-all shadow-2xs flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
-                        <path d="M24 5.457v13.909c0 .904-.732 1.636-1.636 1.636h-3.819V11.73L12 16.64l-6.545-4.91v9.273H1.636A1.636 1.636 0 0 1 0 19.366V5.457c0-2.023 2.309-3.178 3.927-1.964L12 9.545l8.073-6.052C21.69 2.279 24 3.434 24 5.457z" />
-                      </svg>
-                      <span>Open in Gmail (Pre-filled Draft)</span>
-                    </button>
+                <div className="pt-3 border-t border-[var(--vt-color-border-default,#E2E0EC)] flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSendToGmail()}
+                    className="flex-1 h-9 px-4 rounded-lg bg-[#EA4335] hover:bg-[#D93025] text-white font-bold text-xs transition-all shadow-2xs flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <span>Open in Gmail (Pre-filled Draft)</span>
+                  </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("manage")}
-                      className="h-9 px-4 rounded-lg bg-[var(--vt-color-neutral-100,#EFEEF5)] hover:bg-[var(--vt-color-neutral-200,#E2E0EC)] text-[var(--vt-color-indigo-900,#261A66)] font-bold text-xs transition-all cursor-pointer"
-                    >
-                      View in Active Links
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("manage")}
+                    className="h-9 px-4 rounded-lg bg-[var(--vt-color-neutral-100,#EFEEF5)] hover:bg-[var(--vt-color-neutral-200,#E2E0EC)] text-[var(--vt-color-indigo-900,#261A66)] font-bold text-xs transition-all cursor-pointer"
+                  >
+                    Manage Links
+                  </button>
                 </div>
 
-                <div className="pt-2 text-center">
+                <div className="pt-1 text-center">
                   <button
                     type="button"
                     onClick={() => setRecentlyCreatedLink(null)}
@@ -432,9 +466,7 @@ export function ShareLinkModal({
                 </div>
               </div>
             ) : (
-              /* FORM TO CREATE A LINK */
               <form onSubmit={handleGenerateLink} className="flex flex-col gap-4">
-                {/* STEP 1: Choose Project */}
                 <div>
                   <label className="block text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)] mb-2">
                     1. Which project do you want to create a link for?
@@ -508,24 +540,18 @@ export function ShareLinkModal({
                   )}
                 </div>
 
-                {/* STEP 2: Link Expiration Period */}
                 <div>
                   <label className="block text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)] mb-1.5">
-                    2. Link Expiry
+                    2. Link Expiration (Auto-invalidates when time is up)
                   </label>
-                  <div className="flex items-center gap-2">
-                    {[
-                      { label: "7 Days", value: 7 },
-                      { label: "30 Days (Standard)", value: 30 },
-                      { label: "90 Days", value: 90 },
-                      { label: "Never Expires", value: null },
-                    ].map((opt) => (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {EXPIRY_OPTIONS.map((opt) => (
                       <button
                         key={opt.label}
                         type="button"
-                        onClick={() => setExpiryOption(opt.value)}
+                        onClick={() => setExpiryMinutes(opt.minutes)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
-                          expiryOption === opt.value
+                          expiryMinutes === opt.minutes
                             ? "bg-[var(--vt-color-indigo-900,#261A66)] text-white border-[var(--vt-color-indigo-900,#261A66)]"
                             : "bg-white text-[var(--vt-color-neutral-600,#5E5A7D)] border border-[var(--vt-color-border-default,#E2E0EC)] hover:border-[var(--vt-color-neutral-400,#A3A0B8)]"
                         }`}
@@ -536,7 +562,6 @@ export function ShareLinkModal({
                   </div>
                 </div>
 
-                {/* STEP 3: Optional Recipient Note / Email */}
                 <div>
                   <label className="block text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)] mb-1.5">
                     3. Recipient Note or Email (Optional)
@@ -548,37 +573,28 @@ export function ShareLinkModal({
                     placeholder="e.g. For Uncle Emeka or uncle.emeka@gmail.com"
                     className="w-full h-9 px-3 rounded-lg bg-white border border-[var(--vt-color-border-default,#E2E0EC)] focus:border-[var(--vt-color-orange-500,#EF5F18)] text-xs text-[var(--vt-color-indigo-900,#261A66)] outline-none shadow-2xs"
                   />
-                  <p className="text-[11px] text-[var(--vt-color-neutral-400,#A3A0B8)] mt-1">
-                    Helps you remember who this link was given to in your active links manager.
-                  </p>
                 </div>
 
-                {/* PRIMARY ACTION BUTTON: Generate Link */}
                 <div className="pt-2">
                   <button
                     type="submit"
-                    disabled={!selectedProject}
+                    disabled={!selectedProject || isCreating}
                     className="w-full h-10 rounded-xl bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
                   >
-                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                    </svg>
-                    <span>Generate Share Link</span>
+                    <span>{isCreating ? "Generating Link..." : "Generate Share Link"}</span>
                   </button>
                 </div>
               </form>
             )
           ) : (
-            /* TAB 2: ACTIVE SHARE LINKS MANAGEMENT */
             <div className="flex flex-col gap-3">
-              {shareLinks.filter((l) => !l.isRevoked).length === 0 ? (
+              {visibleLinks.length === 0 ? (
                 <div className="p-8 text-center bg-[var(--vt-color-neutral-50,#F7F7FA)] rounded-xl border border-dashed border-[var(--vt-color-border-default,#E2E0EC)]">
                   <p className="font-bold text-xs text-[var(--vt-color-indigo-900,#261A66)]">
-                    No active share links
+                    No share links yet
                   </p>
                   <p className="text-[11px] text-[var(--vt-color-neutral-500,#7C7894)] mt-1">
-                    You haven&apos;t generated any live observer links yet.
+                    Generate a live observer link to share verified site progress.
                   </p>
                   <button
                     type="button"
@@ -592,12 +608,15 @@ export function ShareLinkModal({
                   </button>
                 </div>
               ) : (
-                shareLinks
-                  .filter((l) => !l.isRevoked)
-                  .map((link) => (
+                visibleLinks.map((link) => {
+                  const fullUrl = `${origin || "https://vantaged.com"}${link.url}`;
+                  const expired = link.isExpired || link.status === "expired";
+                  return (
                     <div
                       key={link.id}
-                      className="p-3.5 rounded-xl bg-white border border-[var(--vt-color-border-default,#E2E0EC)] flex flex-col gap-2.5 shadow-2xs"
+                      className={`p-3.5 rounded-xl bg-white border flex flex-col gap-2.5 shadow-2xs ${
+                        expired ? "border-[#FECDD3] opacity-85" : "border-[var(--vt-color-border-default,#E2E0EC)]"
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -608,28 +627,46 @@ export function ShareLinkModal({
                             {link.projectLocation}
                           </p>
                         </div>
-                        <span className="px-2 py-0.5 rounded-full bg-[var(--vt-color-green-50,#E9F6EC)] text-[var(--vt-color-green-700,#1F6B3E)] border border-[var(--vt-color-green-200,#BCE5C8)] text-[10px] font-bold">
-                          Active · {link.viewsCount} views
-                        </span>
+
+                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                          {!expired && link.activeViewersCount > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FFF4EE] text-[#B33C08] border border-[#FDCAA9] text-[10px] font-bold">
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#EF5F18] animate-pulse" />
+                              {link.activeViewersCount} live
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                              expired
+                                ? "bg-[#FFF1F2] text-[#BE123C] border-[#FECDD3]"
+                                : "bg-[var(--vt-color-green-50,#E9F6EC)] text-[var(--vt-color-green-700,#1F6B3E)] border-[var(--vt-color-green-200,#BCE5C8)]"
+                            }`}
+                          >
+                            {expired ? "Expired" : "Active"} · {link.viewsCount} view
+                            {link.viewsCount === 1 ? "" : "s"}
+                          </span>
+                        </div>
                       </div>
 
                       <div className="p-2 rounded-lg bg-[var(--vt-color-neutral-50,#F7F7FA)] font-mono text-[10.5px] text-[var(--vt-color-neutral-700,#46425F)] flex items-center justify-between gap-2">
-                        <span className="truncate">{origin || "https://vantaged.com"}{link.url}</span>
+                        <span className="truncate">{fullUrl}</span>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
-                            onClick={() => handleCopyLink(`${origin || "https://vantaged.com"}${link.url}`)}
+                            onClick={() => handleCopyLink(link.id, fullUrl)}
                             className="px-2 py-0.5 rounded bg-white hover:bg-[var(--vt-color-orange-50,#FFF4EE)] border border-[var(--vt-color-border-default,#E2E0EC)] text-[10px] font-bold text-[var(--vt-color-orange-700,#B33C08)] cursor-pointer"
                           >
-                            Copy
+                            {copiedId === link.id ? "✓ Copied" : "Copy"}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSendToGmail(link)}
-                            className="px-2 py-0.5 rounded bg-[#EA4335]/10 hover:bg-[#EA4335]/20 text-[#EA4335] text-[10px] font-bold cursor-pointer"
-                          >
-                            Gmail
-                          </button>
+                          {!expired && (
+                            <button
+                              type="button"
+                              onClick={() => handleSendToGmail(link)}
+                              className="px-2 py-0.5 rounded bg-[#EA4335]/10 hover:bg-[#EA4335]/20 text-[#EA4335] text-[10px] font-bold cursor-pointer"
+                            >
+                              Gmail
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleOpenPreview(link.url)}
@@ -643,7 +680,15 @@ export function ShareLinkModal({
                       <div className="flex items-center justify-between text-[10.5px] text-[var(--vt-color-neutral-500,#7C7894)] pt-1 border-t border-[var(--vt-color-border-default,#E2E0EC)]/60">
                         <span>
                           {link.recipientEmail ? `For: ${link.recipientEmail} · ` : ""}
-                          Expires: <strong className="text-[var(--vt-color-indigo-900,#261A66)]">{link.expiryDateStr}</strong>
+                          <strong
+                            className={
+                              expired
+                                ? "text-[#BE123C]"
+                                : "text-[var(--vt-color-indigo-900,#261A66)]"
+                            }
+                          >
+                            {formatRemaining(link.expiresAt, expired)}
+                          </strong>
                         </span>
 
                         <button
@@ -655,7 +700,8 @@ export function ShareLinkModal({
                         </button>
                       </div>
                     </div>
-                  ))
+                  );
+                })
               )}
             </div>
           )}
@@ -664,7 +710,7 @@ export function ShareLinkModal({
         {/* ── Modal Footer ── */}
         <div className="px-5 sm:px-6 py-3 bg-[var(--vt-color-neutral-50,#F7F7FA)] border-t border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between text-xs">
           <span className="text-[11px] text-[var(--vt-color-neutral-500,#7C7894)]">
-            Observer links update automatically as new stages get approved on site.
+            Observer links update automatically as new stages &amp; proofs are verified on site.
           </span>
           <button
             type="button"
@@ -675,6 +721,7 @@ export function ShareLinkModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

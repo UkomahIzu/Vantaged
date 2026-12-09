@@ -1,10 +1,15 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useDemoMode } from "../hooks/useDemoMode";
 import { useOwnerSubscription } from "../hooks/useOwnerSubscription";
 import { getActiveProjects } from "../pages/projects dashboard/projectStore";
+import {
+  CONTRACTOR_SYNC_EVENT,
+  SHARED_SYNC_EVENT,
+  normalizeCanonicalProjectId,
+} from "../../../shared/vantagedSyncBridge";
 
 export interface ActiveProject {
   id: string;
@@ -246,39 +251,151 @@ export function ActiveProjectProgressCard({
         return;
       }
       const stored = getActiveProjects();
-      const mapped: ActiveProject[] = stored.map((p) => ({
-        id: p.id,
-        jobId: p.jobId,
-        shortName: p.title.split(" ").slice(0, 2).join(" "),
-        title: p.title,
-        location: p.location,
-        specs: p.specs,
-        status: "In progress",
-        scope: {
-          title: p.currentScope || "Stage 1: Site Mobilization & Setup",
-          description: p.snippetLines?.join(" · ") || "Active milestone tracked on Vantaged",
-        },
-        contractor: {
-          name: p.contractor?.name || "Verified Builder",
-          rating: p.contractor?.rating || "4.9 ★",
-          milestonesCompleted: p.milestonesCount || 0,
-          assignedRep: p.contractor?.assignedRep || "Site Engineer",
-        },
-        steps: [
-          { title: "Project agreement confirmed", timeOrDate: p.lastUpdated || "Active", status: "completed" },
-          { title: p.stageSubtitle || "Stage 1 in progress", timeOrDate: `${p.progressPercent}% complete`, status: "active" },
-          { title: "Stage proof review", timeOrDate: "Pending submission", status: "pending" },
-        ],
-        milestoneFunded: p.escrowAmount || "₦0",
-      }));
+      const mapped: ActiveProject[] = stored.map((p) => {
+        const canonicalId = normalizeCanonicalProjectId(p.id);
+        let realStages: any[] = [];
+        let realTranches: any[] = [];
+        if (typeof window !== "undefined") {
+          try {
+            const rawStages = localStorage.getItem(`vantaged_stages_${canonicalId}`);
+            if (rawStages) {
+              const parsed = JSON.parse(rawStages);
+              if (Array.isArray(parsed)) realStages = parsed;
+            }
+          } catch {}
+          try {
+            const rawTranches = localStorage.getItem(`vantaged_tranches_${canonicalId}`);
+            if (rawTranches) {
+              const parsed = JSON.parse(rawTranches);
+              if (Array.isArray(parsed)) realTranches = parsed;
+            }
+          } catch {}
+        }
+
+        const approvedCount = realStages.filter((s) => s.status === "Approved").length;
+        const activeStage =
+          realStages.find((s) => s.status === "Ready for Review") ||
+          realStages.find((s) => s.status === "Fix Requested") ||
+          realStages.find((s) => s.status === "In Progress") ||
+          realStages.find((s) => s.status !== "Approved") ||
+          realStages[realStages.length - 1] ||
+          null;
+
+        // Pick up to 5 stages centered around the active stage so the 5-segment track is always meaningful
+        let visibleStages = realStages;
+        if (realStages.length > 5) {
+          const activeIdx = activeStage
+            ? Math.max(0, realStages.findIndex((s) => s.id === activeStage.id))
+            : 0;
+          const start = Math.max(0, Math.min(activeIdx - 2, realStages.length - 5));
+          visibleStages = realStages.slice(start, start + 5);
+        }
+
+        const steps: ActiveProject["steps"] =
+          visibleStages.length > 0
+            ? visibleStages.map((s) => {
+                const isDone = s.status === "Approved";
+                const isActive =
+                  s.status === "In Progress" ||
+                  s.status === "Ready for Review" ||
+                  s.status === "Fix Requested";
+                return {
+                  title: `Stage ${s.stageNumber}: ${s.title}`,
+                  timeOrDate: isDone
+                    ? "Approved & verified"
+                    : s.status === "Ready for Review"
+                    ? "Ready for your review"
+                    : s.status === "Fix Requested"
+                    ? "Fix requested"
+                    : isActive
+                    ? `In progress · ${s.weightPercent || 0}%`
+                    : `Scheduled · ${s.weightPercent || 0}%`,
+                  status: isDone ? "completed" : isActive ? "active" : "pending",
+                };
+              })
+            : [
+                {
+                  title: "Project agreement confirmed",
+                  timeOrDate: p.lastUpdated || "Active",
+                  status: "completed",
+                },
+                {
+                  title: p.stageSubtitle || "Stage 1 in progress",
+                  timeOrDate: `${p.progressPercent}% verified`,
+                  status: "active",
+                },
+                {
+                  title: "Stage proof review",
+                  timeOrDate: "Pending submission",
+                  status: "pending",
+                },
+              ];
+
+        const fundedSum = realTranches.reduce((acc, t) => {
+          const st = String(t.status || "").toLowerCase();
+          if (
+            st.includes("released") ||
+            st.includes("paid") ||
+            st.includes("funded") ||
+            st.includes("escrow") ||
+            st.includes("completed")
+          ) {
+            return acc + (Number(t.amount) || 0);
+          }
+          return acc;
+        }, 0);
+
+        const formattedFunded =
+          fundedSum > 0
+            ? `₦${fundedSum.toLocaleString("en-NG")}`
+            : p.escrowAmount || "₦0";
+
+        const derivedStatus: ActiveProject["status"] =
+          activeStage?.status === "Ready for Review"
+            ? "Inspection pending"
+            : realStages.length > 0 && approvedCount === realStages.length
+            ? "Final sign-off"
+            : "In progress";
+
+        return {
+          id: p.id,
+          jobId: p.jobId,
+          shortName: p.title.split(" ").slice(0, 2).join(" "),
+          title: p.title,
+          location: p.location,
+          specs: p.specs,
+          status: derivedStatus,
+          scope: {
+            title: activeStage
+              ? `Stage ${activeStage.stageNumber}: ${activeStage.title}`
+              : p.currentScope || "Stage 1: Site Mobilization & Setup",
+            description:
+              activeStage?.description ||
+              p.snippetLines?.join(" · ") ||
+              "Active milestone tracked live on Vantaged",
+          },
+          contractor: {
+            name: p.contractor?.name || "Verified Builder",
+            rating: p.contractor?.rating || "4.9 ★",
+            milestonesCompleted: approvedCount,
+            assignedRep: p.contractor?.assignedRep || "Site Engineer",
+          },
+          steps,
+          milestoneFunded: formattedFunded,
+        };
+      });
       setLiveProjects(mapped);
     };
     sync();
     window.addEventListener("vantaged_storage_update", sync);
+    window.addEventListener(SHARED_SYNC_EVENT, sync);
+    window.addEventListener(CONTRACTOR_SYNC_EVENT, sync);
     window.addEventListener("vantaged_demo_toggle", sync);
     window.addEventListener("storage", sync);
     return () => {
       window.removeEventListener("vantaged_storage_update", sync);
+      window.removeEventListener(SHARED_SYNC_EVENT, sync);
+      window.removeEventListener(CONTRACTOR_SYNC_EVENT, sync);
       window.removeEventListener("vantaged_demo_toggle", sync);
       window.removeEventListener("storage", sync);
     };
@@ -288,9 +405,17 @@ export function ActiveProjectProgressCard({
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
-  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Clamp index safely whenever the project list changes
+  useEffect(() => {
+    if (projects.length > 0 && currentIndex >= projects.length) {
+      setCurrentIndex(0);
+    }
+  }, [projects.length, currentIndex]);
+
   const hasMultipleProjects = projects.length > 1;
-  const currentProject = projects[currentIndex] || projects[0];
+  const safeIndex = Math.min(currentIndex, Math.max(0, projects.length - 1));
+  const currentProject = projects[safeIndex] || projects[0];
 
   // Empty state when user has no active projects yet:
   if (projects.length === 0) {
@@ -341,39 +466,35 @@ export function ActiveProjectProgressCard({
     );
   }
 
-  // Handle horizontal scroll sync
-  const handleScroll = () => {
-    if (!scrollRef.current) return;
-    const { scrollLeft, offsetWidth } = scrollRef.current;
-    if (offsetWidth > 0) {
-      const newIndex = Math.round(scrollLeft / offsetWidth);
-      if (newIndex !== currentIndex && newIndex >= 0 && newIndex < projects.length) {
-        setCurrentIndex(newIndex);
-      }
+  const goToIndex = (index: number) => {
+    if (index >= 0 && index < projects.length) {
+      setCurrentIndex(index);
     }
   };
 
-  const scrollToIndex = (index: number) => {
-    if (!scrollRef.current) return;
-    const width = scrollRef.current.offsetWidth;
-    scrollRef.current.scrollTo({
-      left: index * width,
-      behavior: "smooth",
-    });
-    setCurrentIndex(index);
-  };
-
   const scrollPrev = () => {
-    if (currentIndex > 0) {
-      scrollToIndex(currentIndex - 1);
+    if (safeIndex > 0) {
+      goToIndex(safeIndex - 1);
     }
   };
 
   const scrollNext = () => {
-    if (currentIndex < projects.length - 1) {
-      scrollToIndex(currentIndex + 1);
+    if (safeIndex < projects.length - 1) {
+      goToIndex(safeIndex + 1);
     }
   };
+
+  const project = currentProject;
+  const stepsGridCols =
+    project.steps.length === 1
+      ? "grid-cols-1"
+      : project.steps.length === 2
+      ? "grid-cols-2"
+      : project.steps.length === 3
+      ? "grid-cols-1 sm:grid-cols-3"
+      : project.steps.length === 4
+      ? "grid-cols-2 sm:grid-cols-4"
+      : "grid-cols-2 sm:grid-cols-5";
 
   return (
     <div
@@ -389,7 +510,7 @@ export function ActiveProjectProgressCard({
               ACTIVE PROJECTS
             </span>
             <span className="px-2 py-0.5 rounded-md bg-[var(--vt-color-orange-50,#FFF4EE)] text-[var(--vt-color-orange-700,#B33C08)] border border-[var(--vt-color-orange-200,#FDCAA9)] text-[10px] font-extrabold font-mono">
-              {currentIndex + 1}/{projects.length}
+              {safeIndex + 1}/{projects.length}
             </span>
 
             {/* Select Property Dropdown Menu */}
@@ -425,13 +546,13 @@ export function ActiveProjectProgressCard({
                   <div className="absolute left-0 top-9.5 w-60 sm:w-72 bg-white border border-[var(--vt-color-border-default,#E2E0EC)] rounded-xl shadow-xl py-1 z-40 animate-in fade-in zoom-in-95 duration-150">
                     <div className="max-h-60 overflow-y-auto divide-y divide-[var(--vt-color-neutral-100,#EFEEF5)]">
                       {projects.map((p, idx) => {
-                        const isSelected = currentIndex === idx;
+                        const isSelected = safeIndex === idx;
                         return (
                           <button
                             key={p.id}
                             type="button"
                             onClick={() => {
-                              scrollToIndex(idx);
+                              goToIndex(idx);
                               setIsDropdownOpen(false);
                             }}
                             className={`w-full text-left px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer block truncate ${
@@ -456,7 +577,7 @@ export function ActiveProjectProgressCard({
             <button
               type="button"
               onClick={scrollPrev}
-              disabled={currentIndex === 0}
+              disabled={safeIndex === 0}
               title="Previous project"
               aria-label="Previous project"
               className="h-8 w-8 rounded-md bg-white hover:bg-[var(--vt-color-orange-50,#FFF4EE)] hover:text-[var(--vt-color-orange-600,#D84C0B)] hover:border-[var(--vt-color-orange-300,#FBA674)] disabled:opacity-35 disabled:hover:bg-white disabled:hover:text-[var(--vt-color-neutral-400,#A3A0B8)] disabled:hover:border-[var(--vt-color-border-default,#E2E0EC)] disabled:cursor-not-allowed text-[var(--vt-color-indigo-900,#261A66)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-center transition-all cursor-pointer shadow-2xs"
@@ -468,7 +589,7 @@ export function ActiveProjectProgressCard({
             <button
               type="button"
               onClick={scrollNext}
-              disabled={currentIndex === projects.length - 1}
+              disabled={safeIndex === projects.length - 1}
               title="Next project"
               aria-label="Next project"
               className="h-8 w-8 rounded-md bg-white hover:bg-[var(--vt-color-orange-50,#FFF4EE)] hover:text-[var(--vt-color-orange-600,#D84C0B)] hover:border-[var(--vt-color-orange-300,#FBA674)] disabled:opacity-35 disabled:hover:bg-white disabled:hover:text-[var(--vt-color-neutral-400,#A3A0B8)] disabled:hover:border-[var(--vt-color-border-default,#E2E0EC)] disabled:cursor-not-allowed text-[var(--vt-color-indigo-900,#261A66)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-center transition-all cursor-pointer shadow-2xs"
@@ -481,147 +602,136 @@ export function ActiveProjectProgressCard({
         </div>
       )}
 
-      {/* ── Scrollable Snap Carousel Track ── */}
-      <div
-        ref={scrollRef}
-        onScroll={handleScroll}
-        className="flex overflow-x-auto snap-x snap-mandatory scroll-smooth w-full [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
-      >
-        {projects.map((project) => (
-          <div
-            key={project.id}
-            className="w-full shrink-0 snap-start snap-always flex flex-col justify-between"
-          >
-            {/* Top Row: Active Project badge */}
-            {!hasMultipleProjects && (
-              <div className="flex items-center gap-2 mb-3">
-                <span className="text-[11px] font-bold tracking-wider text-[var(--vt-color-orange-600,#D84C0B)] uppercase font-sans">
-                  ACTIVE PROJECT
-                </span>
-              </div>
+      {/* ── Active Project Card Body (Direct Switch — Always Crisp & Synced) ── */}
+      <div key={project.id} className="w-full flex flex-col justify-between animate-in fade-in duration-150">
+        {/* Top Row: Active Project badge */}
+        {!hasMultipleProjects && (
+          <div className="flex items-center gap-2 mb-3">
+            <span className="text-[11px] font-bold tracking-wider text-[var(--vt-color-orange-600,#D84C0B)] uppercase font-sans">
+              ACTIVE PROJECT
+            </span>
+          </div>
+        )}
+
+        {/* 1. Project Title & Location Subtitle */}
+        <div className="mb-4">
+          <div className="flex items-center gap-2.5 flex-wrap mb-0.5">
+            <h2 className="text-xl sm:text-2xl font-extrabold text-[var(--vt-color-indigo-900,#261A66)] tracking-tight leading-snug">
+              <Link
+                href={`/owner/projects/${project.id}`}
+                className="hover:text-[var(--vt-color-orange-600,#D84C0B)] transition-colors"
+              >
+                {project.title}
+              </Link>
+            </h2>
+            {project.status === "Inspection pending" && (
+              <span className="px-2.5 py-0.5 rounded-full bg-[#FFF4EE] border border-[#FDCAA9] text-[#B33C08] text-[10.5px] font-bold">
+                Ready for Review
+              </span>
             )}
+          </div>
+          <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)] font-sans">
+            {project.location} • {project.specs}
+          </p>
+        </div>
 
-            {/* 1. Project Title & Location Subtitle (Removed redundant 'In progress' badge) */}
-            <div className="mb-4">
-              <div className="flex items-center gap-2 mb-0.5">
-                <h2 className="text-xl sm:text-2xl font-extrabold text-[var(--vt-color-indigo-900,#261A66)] tracking-tight leading-snug">
-                  <Link
-                    href={`/owner/projects/${project.id}`}
-                    className="hover:text-[var(--vt-color-orange-600,#D84C0B)] transition-colors"
-                  >
-                    {project.title}
-                  </Link>
-                </h2>
-              </div>
-              <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)] font-sans">
-                {project.location} • {project.specs}
-              </p>
-            </div>
+        {/* 2. Scope Box */}
+        <div className="bg-[var(--vt-color-neutral-50,#F7F7FA)]/80 border border-[var(--vt-color-border-default,#E2E0EC)] rounded-lg p-3.5 sm:p-4 mb-4 flex items-start sm:items-center gap-3.5">
+          <div className="w-10 h-10 rounded-md bg-[var(--vt-color-orange-50,#FFF4EE)] text-[var(--vt-color-orange-600,#D84C0B)] border border-[var(--vt-color-orange-200,#FDCAA9)] flex items-center justify-center shrink-0">
+            <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+            </svg>
+          </div>
 
-            {/* 2. Scope Box */}
-            <div className="bg-[var(--vt-color-neutral-50,#F7F7FA)]/80 border border-[var(--vt-color-border-default,#E2E0EC)] rounded-lg p-3.5 sm:p-4 mb-4 flex items-start sm:items-center gap-3.5">
-              <div className="w-10 h-10 rounded-md bg-[var(--vt-color-orange-50,#FFF4EE)] text-[var(--vt-color-orange-600,#D84C0B)] border border-[var(--vt-color-orange-200,#FDCAA9)] flex items-center justify-center shrink-0">
-                <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-                </svg>
-              </div>
+          <div className="min-w-0 flex-1">
+            <span className="text-[10px] font-bold text-[var(--vt-color-orange-700,#B33C08)] uppercase tracking-wider block font-sans">
+              CURRENT STAGE SCOPE
+            </span>
+            <h3 className="text-sm sm:text-base font-bold text-[var(--vt-color-indigo-900,#261A66)] leading-tight mt-0.5">
+              {project.scope.title}
+            </h3>
+            <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)] mt-0.5 leading-relaxed font-sans">
+              {project.scope.description}
+            </p>
+          </div>
+        </div>
 
-              <div className="min-w-0 flex-1">
-                <span className="text-[10px] font-bold text-[var(--vt-color-orange-700,#B33C08)] uppercase tracking-wider block font-sans">
-                  CURRENT STAGE SCOPE
-                </span>
-                <h3 className="text-sm sm:text-base font-bold text-[var(--vt-color-indigo-900,#261A66)] leading-tight mt-0.5">
-                  {project.scope.title}
-                </h3>
-                <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)] mt-0.5 leading-relaxed font-sans">
-                  {project.scope.description}
-                </p>
-              </div>
-            </div>
+        {/* 3. Contractor & Assigned Rep Row */}
+        <div className="flex items-center gap-2 text-xs text-[var(--vt-color-neutral-600,#5E5A7D)] mb-4 font-sans flex-wrap">
+          <span>Lead Contractor:</span>
+          <span className="font-bold text-[var(--vt-color-indigo-900,#261A66)]">
+            {project.contractor.name}
+          </span>
+          <span className="text-[var(--vt-color-neutral-500,#7C7894)] font-sans">
+            ({project.contractor.rating} · {project.contractor.milestonesCompleted} verified milestone{project.contractor.milestonesCompleted === 1 ? "" : "s"})
+          </span>
+          <span className="hidden md:inline text-[var(--vt-color-neutral-300,#CBC8DA)]">•</span>
+          <span className="hidden md:inline text-[var(--vt-color-neutral-500,#7C7894)]">
+            Representative: <strong className="text-[var(--vt-color-indigo-900,#261A66)]">{project.contractor.assignedRep}</strong> (On-site)
+          </span>
+        </div>
 
-            {/* 3. Contractor & Assigned Rep Row */}
-            <div className="flex items-center gap-2 text-xs text-[var(--vt-color-neutral-600,#5E5A7D)] mb-4 font-sans flex-wrap">
-              <span>Lead Contractor:</span>
-              <span className="font-bold text-[var(--vt-color-indigo-900,#261A66)]">
-                {project.contractor.name}
+        {/* 4. Dynamic Stage Progress Track */}
+        <div className={`grid ${stepsGridCols} gap-3 sm:gap-4 mb-4`}>
+          {project.steps.map((step, stepIdx) => (
+            <div key={stepIdx} className="flex flex-col gap-1.5 min-w-0">
+              <div
+                className={`h-1.5 w-full rounded-full ${
+                  step.status === "completed"
+                    ? "bg-[var(--vt-color-orange-500,#EF5F18)]"
+                    : step.status === "active"
+                    ? "bg-[var(--vt-color-orange-500,#EF5F18)] shadow-[0_0_8px_rgba(239,95,24,0.4)]"
+                    : "bg-[var(--vt-color-neutral-200,#E2E0EC)]"
+                }`}
+              />
+              <h4
+                className={`text-xs font-bold leading-tight font-sans line-clamp-2 ${
+                  step.status === "active"
+                    ? "text-[var(--vt-color-orange-600,#D84C0B)]"
+                    : step.status === "completed"
+                    ? "text-[var(--vt-color-indigo-900,#261A66)]"
+                    : "text-[var(--vt-color-neutral-400,#A3A0B8)]"
+                }`}
+              >
+                {step.title}
+              </h4>
+              <span
+                className={`text-[11px] font-sans truncate ${
+                  step.status === "pending"
+                    ? "text-[var(--vt-color-neutral-400,#A3A0B8)]"
+                    : "text-[var(--vt-color-neutral-500,#7C7894)]"
+                }`}
+              >
+                {step.timeOrDate}
               </span>
-              <span className="text-[var(--vt-color-neutral-500,#7C7894)] font-sans">
-                ({project.contractor.rating} · {project.contractor.milestonesCompleted} verified milestones)
-              </span>
-              <span className="hidden md:inline text-[var(--vt-color-neutral-300,#CBC8DA)]">•</span>
-              <span className="hidden md:inline text-[var(--vt-color-neutral-500,#7C7894)]">
-                Representative: <strong className="text-[var(--vt-color-indigo-900,#261A66)]">{project.contractor.assignedRep}</strong> (On-site)
-              </span>
             </div>
+          ))}
+        </div>
 
-            {/* 4. Five-Segment Progress Track */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 sm:gap-4 mb-4">
-              {project.steps.map((step, stepIdx) => (
-                <div
-                  key={stepIdx}
-                  className={`flex flex-col gap-1.5 ${
-                    stepIdx === 4 ? "col-span-2 sm:col-span-1" : ""
-                  }`}
-                >
-                  <div
-                    className={`h-1.5 w-full rounded-full ${
-                      step.status === "completed"
-                        ? "bg-[var(--vt-color-orange-500,#EF5F18)]"
-                        : step.status === "active"
-                        ? "bg-[var(--vt-color-orange-500,#EF5F18)] shadow-[0_0_8px_rgba(239,95,24,0.4)]"
-                        : "bg-[var(--vt-color-neutral-200,#E2E0EC)]"
-                    }`}
-                  />
-                  <h4
-                    className={`text-xs font-bold leading-tight font-sans ${
-                      step.status === "active"
-                        ? "text-[var(--vt-color-orange-600,#D84C0B)]"
-                        : step.status === "completed"
-                        ? "text-[var(--vt-color-indigo-900,#261A66)]"
-                        : "text-[var(--vt-color-neutral-400,#A3A0B8)]"
-                    }`}
-                  >
-                    {step.title}
-                  </h4>
-                  <span
-                    className={`text-[11px] font-sans ${
-                      step.status === "pending"
-                        ? "text-[var(--vt-color-neutral-400,#A3A0B8)]"
-                        : "text-[var(--vt-color-neutral-500,#7C7894)]"
-                    }`}
-                  >
-                    {step.timeOrDate}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            {/* 5. Bottom Milestone Value & Action Button */}
-            <div className="pt-4 border-t border-[var(--vt-color-neutral-100,#EFEEF5)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <span className="text-xs font-medium text-[var(--vt-color-neutral-500,#7C7894)] block font-sans">
-                  Total milestone value funded
-                </span>
-                <div className="text-2xl sm:text-3xl font-extrabold text-[var(--vt-color-green-700,#1F6B3E)] font-sans tracking-tight mt-0.5">
-                  {project.milestoneFunded}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <Link
-                  href={`/owner/projects/${project.id}`}
-                  className="h-10 px-6 rounded-md bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] active:bg-[var(--vt-color-orange-700,#B33C08)] text-white text-xs font-bold transition-all cursor-pointer shadow-[0_2px_8px_rgba(239,95,24,0.3)] hover:shadow-[0_4px_14px_rgba(239,95,24,0.4)] font-sans flex items-center gap-2"
-                >
-                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
-                    <circle cx="12" cy="10" r="3" />
-                  </svg>
-                  <span>Track project</span>
-                </Link>
-              </div>
+        {/* 5. Bottom Milestone Value & Action Button */}
+        <div className="pt-4 border-t border-[var(--vt-color-neutral-100,#EFEEF5)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <span className="text-xs font-medium text-[var(--vt-color-neutral-500,#7C7894)] block font-sans">
+              Total milestone value funded
+            </span>
+            <div className="text-2xl sm:text-3xl font-extrabold text-[var(--vt-color-green-700,#1F6B3E)] font-sans tracking-tight mt-0.5 tabular-nums">
+              {project.milestoneFunded}
             </div>
           </div>
-        ))}
+
+          <div className="flex items-center gap-3">
+            <Link
+              href={`/owner/projects/${project.id}`}
+              className="h-10 px-6 rounded-md bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] active:bg-[var(--vt-color-orange-700,#B33C08)] text-white text-xs font-bold transition-all cursor-pointer shadow-[0_2px_8px_rgba(239,95,24,0.3)] hover:shadow-[0_4px_14px_rgba(239,95,24,0.4)] font-sans flex items-center gap-2"
+            >
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                <circle cx="12" cy="10" r="3" />
+              </svg>
+              <span>Track project</span>
+            </Link>
+          </div>
+        </div>
       </div>
 
       {/* ── Carousel Dot Indicators at Bottom (Only if > 1 project) ── */}
@@ -631,10 +741,10 @@ export function ActiveProjectProgressCard({
             <button
               key={i}
               type="button"
-              onClick={() => scrollToIndex(i)}
+              onClick={() => goToIndex(i)}
               aria-label={`Go to project ${i + 1}`}
               className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                currentIndex === i
+                safeIndex === i
                   ? "w-6 bg-[var(--vt-color-orange-500,#EF5F18)]"
                   : "w-1.5 bg-[var(--vt-color-neutral-300,#CBC8DA)] hover:bg-[var(--vt-color-neutral-400,#A3A0B8)]"
               }`}

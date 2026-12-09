@@ -4,31 +4,92 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useDemoMode } from "../hooks/useDemoMode";
 import { getActiveProjects } from "../pages/projects dashboard/projectStore";
+import {
+  CONTRACTOR_SYNC_EVENT,
+  SHARED_SYNC_EVENT,
+  normalizeCanonicalProjectId,
+} from "../../../shared/vantagedSyncBridge";
 
 export function OwnerStatsSummaryCards() {
   const { isDemoMode } = useDemoMode();
   const [activeCount, setActiveCount] = useState<number>(0);
+  const [awaitingCount, setAwaitingCount] = useState<number>(0);
+  const [firstReviewProjectId, setFirstReviewProjectId] = useState<string | null>(null);
+  const [liveTotalSpent, setLiveTotalSpent] = useState<number>(0);
 
   useEffect(() => {
     const sync = () => {
       const list = getActiveProjects();
       setActiveCount(list.length);
+
+      if (isDemoMode) {
+        setAwaitingCount(list.length > 0 ? 1 : 0);
+        setFirstReviewProjectId(list[0]?.id || null);
+        setLiveTotalSpent(0);
+        return;
+      }
+
+      let reviewTotal = 0;
+      let reviewProjId: string | null = null;
+      let spentSum = 0;
+
+      if (typeof window !== "undefined") {
+        for (const proj of list) {
+          const cid = normalizeCanonicalProjectId(proj.id);
+          try {
+            const rawStages = localStorage.getItem(`vantaged_stages_${cid}`);
+            if (rawStages) {
+              const stages = JSON.parse(rawStages);
+              if (Array.isArray(stages)) {
+                const pending = stages.filter((s) => s.status === "Ready for Review");
+                if (pending.length > 0) {
+                  reviewTotal += pending.length;
+                  if (!reviewProjId) reviewProjId = proj.id;
+                }
+              }
+            }
+          } catch {}
+
+          try {
+            const rawTranches = localStorage.getItem(`vantaged_tranches_${cid}`);
+            if (rawTranches) {
+              const tranches = JSON.parse(rawTranches);
+              if (Array.isArray(tranches)) {
+                for (const t of tranches) {
+                  const st = String(t.status || "").toLowerCase();
+                  if (st.includes("released") || st.includes("paid") || st.includes("completed")) {
+                    spentSum += Number(t.amount) || 0;
+                  }
+                }
+              }
+            }
+          } catch {}
+        }
+      }
+
+      setAwaitingCount(reviewTotal);
+      setFirstReviewProjectId(reviewProjId || list[0]?.id || null);
+      setLiveTotalSpent(spentSum);
     };
     sync();
     window.addEventListener("vantaged_storage_update", sync);
+    window.addEventListener(SHARED_SYNC_EVENT, sync);
+    window.addEventListener(CONTRACTOR_SYNC_EVENT, sync);
     window.addEventListener("vantaged_demo_toggle", sync);
     window.addEventListener("storage", sync);
     return () => {
       window.removeEventListener("vantaged_storage_update", sync);
+      window.removeEventListener(SHARED_SYNC_EVENT, sync);
+      window.removeEventListener(CONTRACTOR_SYNC_EVENT, sync);
       window.removeEventListener("vantaged_demo_toggle", sync);
       window.removeEventListener("storage", sync);
     };
   }, [isDemoMode]);
 
   const activeProjectsDisplay = activeCount.toString().padStart(2, "0");
-  const awaitingApprovalDisplay = activeCount > 0 ? (isDemoMode ? "01" : "00") : "00";
+  const awaitingApprovalDisplay = awaitingCount.toString().padStart(2, "0");
   const totalSpentDisplay = !isDemoMode
-    ? "₦0"
+    ? `₦${liveTotalSpent.toLocaleString("en-NG")}`
     : activeCount === 1
     ? "₦145,000,000"
     : "₦701,746,000";
@@ -69,9 +130,9 @@ export function OwnerStatsSummaryCards() {
         </div>
       </Link>
 
-      {/* 2. Awaiting Your Approval Card - Linked to /owner/projects/proj-lekki/stages */}
+      {/* 2. Awaiting Your Approval Card - Linked to project with stages awaiting review */}
       <Link
-        href={activeCount > 0 ? "/owner/projects/proj-lekki/stages" : "/owner/projects"}
+        href={firstReviewProjectId ? `/owner/projects/${firstReviewProjectId}/stages` : "/owner/projects"}
         className="bg-white border border-[var(--vt-color-border-default,#E2E0EC)] hover:border-[var(--vt-color-orange-400,#F78241)] rounded-xl p-5 shadow-[0_4px_16px_rgba(38,26,102,0.04)] hover:shadow-[0_8px_24px_rgba(239,95,24,0.12)] transition-all flex flex-col justify-between group cursor-pointer"
       >
         <div className="flex items-center justify-between mb-4">

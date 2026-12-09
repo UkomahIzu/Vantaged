@@ -24,7 +24,26 @@ const nextConfig: NextConfig = {
     "192.168.164.82",
     "192.168.178.*",
     "192.168.164.*",
+    "10.0.2.2",
   ],
+  async headers() {
+    return [
+      {
+        source: "/api/:path*",
+        headers: [
+          { key: "Access-Control-Allow-Origin", value: "*" },
+          {
+            key: "Access-Control-Allow-Methods",
+            value: "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+          },
+          {
+            key: "Access-Control-Allow-Headers",
+            value: "Content-Type, Authorization, X-Requested-With",
+          },
+        ],
+      },
+    ];
+  },
 };
 
 export default nextConfig;

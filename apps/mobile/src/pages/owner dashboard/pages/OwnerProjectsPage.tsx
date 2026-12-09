@@ -1,7 +1,8 @@
-﻿import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -10,6 +11,7 @@ import {
 import { useRouter } from 'expo-router';
 import Svg, { Line, Path, Polygon } from 'react-native-svg';
 
+import { parseBudgetToNaira } from '@/lib/vantagedApi';
 import { fontStyle, useOwnerMobile } from '../context/OwnerMobileContext';
 import {
   DEMO_OWNER_CONTRACT_HISTORY,
@@ -19,6 +21,7 @@ import {
 } from '../data/ownerDashboardData';
 import { ProjectFolderCard } from '../components/ProjectFolderCard';
 import { OwnerNavIcon } from '../components/OwnerIcons';
+import { OwnerProjectWorkspaceModal } from '../components/OwnerProjectWorkspaceModal';
 
 type ViewMode = 'active' | 'plans' | 'history';
 type SortKey =
@@ -31,10 +34,21 @@ type SortKey =
 
 export function OwnerProjectsPage() {
   const router = useRouter();
-  const { palette, isDemoMode } = useOwnerMobile();
+  const {
+    palette,
+    isDemoMode,
+    liveActiveProjects,
+    liveProposedPlans,
+    liveContractHistory,
+    liveBriefs,
+    capacity,
+    isSyncing,
+    refreshAllData,
+  } = useOwnerMobile();
 
   const [viewMode, setViewMode] = useState<ViewMode>('active');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
 
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [filterContractor, setFilterContractor] = useState<string>('all');
@@ -43,18 +57,18 @@ export function OwnerProjectsPage() {
   const [isFilterModalOpen, setIsFilterModalOpen] = useState(false);
   const [isCapacityModalOpen, setIsCapacityModalOpen] = useState(false);
 
-  const totalSlots = isDemoMode ? 3 : 1;
-  const tierName = isDemoMode ? 'Portfolio Investor' : 'Private Owner';
+  const totalSlots = capacity.totalSlots;
+  const tierName = capacity.tierName;
 
   const activeProjects: OwnerFolderProjectItem[] = isDemoMode
     ? DEMO_OWNER_FOLDER_PROJECTS
-    : [];
+    : liveActiveProjects;
   const proposedPlans: OwnerFolderProjectItem[] = isDemoMode
     ? DEMO_OWNER_PROPOSED_PLANS
-    : [];
+    : liveProposedPlans;
   const contractHistory: OwnerFolderProjectItem[] = isDemoMode
     ? DEMO_OWNER_CONTRACT_HISTORY
-    : [];
+    : liveContractHistory;
 
   const canAddProject = activeProjects.length < totalSlots;
 
@@ -115,8 +129,8 @@ export function OwnerProjectsPage() {
       if (sortBy === 'progress-desc') return b.progressPercent - a.progressPercent;
       if (sortBy === 'progress-asc') return a.progressPercent - b.progressPercent;
       if (sortBy === 'budget-desc' || sortBy === 'budget-asc') {
-        const valA = parseFloat(a.escrowAmount.replace(/[^0-9.]/g, '')) || 0;
-        const valB = parseFloat(b.escrowAmount.replace(/[^0-9.]/g, '')) || 0;
+        const valA = parseBudgetToNaira(a.escrowAmount);
+        const valB = parseBudgetToNaira(b.escrowAmount);
         return sortBy === 'budget-desc' ? valB - valA : valA - valB;
       }
       if (sortBy === 'name-asc') return a.title.localeCompare(b.title);
@@ -138,12 +152,31 @@ export function OwnerProjectsPage() {
     [filteredAndSortedProjects, selectedProjectId]
   );
 
+  const selectedPlanBrief = useMemo(() => {
+    if (!selectedProject || viewMode !== 'plans') return null;
+    return (
+      liveBriefs.find(
+        (b) =>
+          b.planId === selectedProject.id ||
+          `prop-${b.id}` === selectedProject.id ||
+          b.id === selectedProject.id
+      ) || null
+    );
+  }, [selectedProject, viewMode, liveBriefs]);
+
   return (
     <>
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}>
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isSyncing}
+            onRefresh={() => refreshAllData()}
+            tintColor={palette.brandOrange}
+          />
+        }>
         {/* 1. Title & Capacity Pill */}
         <View style={styles.headerSection}>
           <View style={styles.titleRow}>
@@ -441,7 +474,7 @@ export function OwnerProjectsPage() {
           </View>
         )}
 
-        {/* Selected Folder Summary Strip (since project dashboard isn't created yet) */}
+        {/* Selected Folder Summary Strip */}
         {selectedProject && (
           <View
             style={[
@@ -451,7 +484,7 @@ export function OwnerProjectsPage() {
                 borderColor: palette.brandSoftBorder,
               },
             ]}>
-            <View style={{ flex: 1 }}>
+            <View style={{ flex: 1, gap: 3 }}>
               <Text
                 style={[
                   styles.selectedKicker,
@@ -476,6 +509,18 @@ export function OwnerProjectsPage() {
                 ]}>
                 {selectedProject.location} · {selectedProject.contractor.name}
               </Text>
+              <Pressable
+                onPress={() => setWorkspaceOpen(true)}
+                style={[
+                  styles.primaryBtn,
+                  { backgroundColor: palette.brandOrange, alignSelf: 'flex-start', marginTop: 6 },
+                ]}>
+                <Text style={[styles.primaryBtnText, fontStyle('bold')]}>
+                  {viewMode === 'plans'
+                    ? 'Review & Accept Plan →'
+                    : 'Open Project Workspace →'}
+                </Text>
+              </Pressable>
             </View>
             <Pressable
               onPress={() => setSelectedProjectId(null)}
@@ -591,9 +636,10 @@ export function OwnerProjectsPage() {
                 variant={viewMode === 'active' ? 'orange' : 'white'}
                 isSelected={selectedProjectId === project.id}
                 hideProgress={viewMode === 'plans'}
-                onSelect={(p) =>
-                  setSelectedProjectId((prev) => (prev === p.id ? null : p.id))
-                }
+                onSelect={(p) => {
+                  setSelectedProjectId(p.id);
+                  setWorkspaceOpen(true);
+                }}
               />
             ))}
           </View>
@@ -801,6 +847,16 @@ export function OwnerProjectsPage() {
           </View>
         </View>
       </Modal>
+      )}
+
+      {workspaceOpen && selectedProject && (
+        <OwnerProjectWorkspaceModal
+          visible={workspaceOpen}
+          mode={viewMode === 'plans' ? 'plan' : 'project'}
+          project={selectedProject}
+          planBrief={selectedPlanBrief}
+          onClose={() => setWorkspaceOpen(false)}
+        />
       )}
     </>
   );

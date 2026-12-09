@@ -7,9 +7,9 @@
     "location": "Lekki Phase 1, Lagos",
     "specs": "Estate Access Road & Reinforced Stormwater Drainage",
     "status": "In progress",
-    "milestonesCount": 2,
+    "milestonesCount": 4,
     "milestonesTotal": 5,
-    "progressPercent": 40,
+    "progressPercent": 80,
     "escrowAmount": "₦100M - ₦200M",
     "contractor": {
       "name": "Ukomah Izuchukwu",
@@ -57,7 +57,7 @@
         "evidence": "Galvanized pole footing depth, solar battery storage autonomy check, thermoplastic road marking reflectivity"
       }
     ],
-    "updatedAt": "2026-11-26T02:20:36.688Z",
+    "updatedAt": "2026-12-01T00:06:35.595Z",
     "createdAt": "2026-11-26T01:44:16.544Z"
   },
   {

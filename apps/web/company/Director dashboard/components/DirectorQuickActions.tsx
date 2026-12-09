@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { VantagedSelect } from "../../../client/Owner dashboard/components/VantagedSelect";
+import { openFloatingProjectChat } from "../../../client/Owner dashboard/components/DraggableChatWindow";
 import {
   IconArrowLeft,
   IconArrowRight,
@@ -128,15 +129,23 @@ export const ALL_DIRECTOR_QUICK_ACTIONS: DirectorQuickActionItem[] = [
     ),
   },
   {
-    id: "bank-details",
-    title: "Corporate bank & KYC",
-    subtitle: "Manage CAC-matched NUBAN & 48h safety lock",
-    href: "/contractor/settings",
+    id: "message-client",
+    title: "Message client",
+    subtitle: "Direct project chat with your building client",
+    href: "/contractor/messages",
     illustration: (
       <svg className="h-12 w-16 text-[var(--vt-color-indigo-900,#261A66)]" viewBox="0 0 64 56" fill="none">
-        <path d="M12 22L32 11L52 22H12Z" stroke="currentColor" strokeWidth="2" fill="#FFFFFF" strokeLinejoin="round" />
-        <path d="M18 22V39M28 22V39M36 22V39M46 22V39" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-        <rect x="10" y="39" width="44" height="6" rx="2" fill="var(--vt-color-orange-50,#FFF4EE)" stroke="var(--vt-color-orange-500,#EF5F18)" strokeWidth="2" />
+        <path
+          d="M11 16C11 12.6863 13.6863 10 17 10H43C46.3137 10 49 12.6863 49 16V30C49 33.3137 46.3137 36 43 36H25L15 44V36H17C13.6863 36 11 33.3137 11 30V16Z"
+          fill="#FFFFFF"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+        />
+        <line x1="20" y1="20" x2="40" y2="20" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        <line x1="20" y1="27" x2="33" y2="27" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        <circle cx="48" cy="36" r="8" fill="var(--vt-color-orange-50,#FFF4EE)" stroke="var(--vt-color-orange-500,#EF5F18)" strokeWidth="2" />
+        <path d="M44.5 36L47 38.5L51.5 33.5" stroke="var(--vt-color-orange-700,#B33C08)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     ),
   },
@@ -166,6 +175,15 @@ const DEFAULT_NEW_PRESET_STAGES: StageItem[] = [
     evidence: "Tiling inspection, fixtures check, client snagging signoff",
   },
 ];
+
+interface ClientChatProjectCandidate {
+  id: string;
+  title: string;
+  location: string;
+  clientName: string;
+  progressPercent: number;
+  ownerId?: string;
+}
 
 interface ProofProjectCandidate {
   id: string;
@@ -216,6 +234,11 @@ export function DirectorQuickActions() {
   const [activeSlotIndex, setActiveSlotIndex] = useState<number | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // ── Message Client Project Picker State ──
+  const [isClientChatPickerOpen, setIsClientChatPickerOpen] = useState(false);
+  const [clientChatProjects, setClientChatProjects] = useState<ClientChatProjectCandidate[]>([]);
+  const [selectedChatProjectId, setSelectedChatProjectId] = useState<string>("");
 
   // ── Send Project Request Popup State ──
   const [isSendRequestOpen, setIsSendRequestOpen] = useState(false);
@@ -276,9 +299,10 @@ export function DirectorQuickActions() {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length === 4) {
-          const validated = parsed.map((id) =>
-            id && ALL_DIRECTOR_QUICK_ACTIONS.some((a) => a.id === id) ? id : null
-          );
+          const validated = parsed.map((id) => {
+            if (id === "bank-details") return "message-client";
+            return id && ALL_DIRECTOR_QUICK_ACTIONS.some((a) => a.id === id) ? id : null;
+          });
           setSlots(validated);
         }
       } catch {
@@ -659,6 +683,55 @@ export function DirectorQuickActions() {
     );
   };
 
+  const openMessageClientPicker = () => {
+    const candidates: ClientChatProjectCandidate[] = [];
+    if (isDemoMode) {
+      DEMO_DIRECTOR_PROJECTS.forEach((p) => {
+        candidates.push({
+          id: p.id,
+          title: p.name,
+          location: p.location,
+          clientName: p.clientName || "Project Client",
+          progressPercent: p.verifiedPercent ?? 0,
+        });
+      });
+    } else {
+      const liveAccepted = readScopedCompanyAcceptedProjects();
+      liveAccepted.forEach((p) => {
+        candidates.push({
+          id: p.id,
+          title: p.title,
+          location: p.location || "Nigeria",
+          clientName: p.ownerName || "Project Client",
+          progressPercent: p.progressPercent ?? 0,
+          ownerId: (p as { ownerId?: string }).ownerId,
+        });
+      });
+    }
+    setClientChatProjects(candidates);
+    setSelectedChatProjectId(candidates[0]?.id || "");
+    setIsClientChatPickerOpen(true);
+  };
+
+  const handleOpenSelectedClientChat = (project?: ClientChatProjectCandidate) => {
+    const chosen =
+      project ||
+      clientChatProjects.find((p) => p.id === selectedChatProjectId) ||
+      clientChatProjects[0];
+    if (!chosen) return;
+    setIsClientChatPickerOpen(false);
+    openFloatingProjectChat({
+      viewerRole: "contractor",
+      projectId: chosen.id,
+      projectName: chosen.title,
+      projectLocation: chosen.location,
+      counterpartyName: chosen.clientName || "Project Client",
+      counterpartySubtitle: "Project Client",
+      ownerId: chosen.ownerId,
+      companyId: getContractorSession()?.userId,
+    });
+  };
+
   const handleQuickActionClick = (action: DirectorQuickActionItem) => {
     if (action.id === "create-project") {
       setReqError(null);
@@ -675,6 +748,10 @@ export function DirectorQuickActions() {
     }
     if (action.id === "invite-staff") {
       setIsInviteStaffOpen(true);
+      return;
+    }
+    if (action.id === "message-client") {
+      openMessageClientPicker();
       return;
     }
     router.push(action.href);
@@ -760,51 +837,222 @@ export function DirectorQuickActions() {
         isModalOpen &&
         createPortal(
           <div
+            role="dialog"
+            aria-modal="true"
             style={{ fontFamily: "'Outfit', var(--vt-font-sans), sans-serif" }}
-            className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-[var(--vt-color-indigo-950,#140B3B)]/55 backdrop-blur-xs animate-in fade-in duration-150 select-none font-sans"
+            className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/45 backdrop-blur-xs animate-in fade-in duration-150 select-none font-sans"
             onClick={() => setIsModalOpen(false)}
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-lg rounded-2xl bg-white border border-[var(--vt-color-border-default,#E2E0EC)] shadow-[0_20px_50px_rgba(38,26,102,0.22)] overflow-hidden"
+              className="w-full max-w-[410px] h-[640px] max-h-[88vh] bg-white border border-[var(--vt-color-border-default,#E2E0EC)] rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150"
             >
-              <div className="p-4 sm:p-5 border-b border-[var(--vt-color-neutral-100,#EFEEF5)] flex items-center justify-between">
+              {/* Modal Header (Matches Owner Dashboard Add Quick Action Modal) */}
+              <div className="p-5 border-b border-[var(--vt-color-neutral-100,#EFEEF5)] flex items-center justify-between shrink-0 bg-white">
                 <div>
-                  <h3 className="text-sm sm:text-base font-extrabold text-[var(--vt-color-indigo-900,#261A66)]">
+                  <h2 className="text-base font-extrabold text-[var(--vt-color-indigo-900,#261A66)] tracking-tight">
                     Choose Quick Action
-                  </h3>
-                  <p className="text-[11px] text-[var(--vt-color-neutral-500,#7C7894)]">
-                    Pin a Director, Site Manager, or Office Coordinator workflow
+                  </h2>
+                  <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)] mt-0.5">
+                    Select a workflow card to pin to your dashboard
                   </p>
                 </div>
+
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
-                  className="w-8 h-8 rounded-md hover:bg-[var(--vt-color-neutral-100,#EFEEF5)] text-[var(--vt-color-neutral-500,#7C7894)] flex items-center justify-center cursor-pointer"
+                  title="Close"
+                  className="w-8 h-8 rounded-md bg-[var(--vt-color-neutral-100,#EFEEF5)] hover:bg-[var(--vt-color-neutral-200,#E2E0EC)] text-[var(--vt-color-neutral-600,#5E5A7D)] flex items-center justify-center transition-colors cursor-pointer"
                 >
                   <IconClose className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[60vh] overflow-y-auto">
-                {ALL_DIRECTOR_QUICK_ACTIONS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleSelectAction(item.id)}
-                    className="p-3.5 rounded-xl border border-[var(--vt-color-border-default,#E2E0EC)] hover:border-[var(--vt-color-orange-400,#F78241)] bg-[var(--vt-color-neutral-50,#F7F7FA)] hover:bg-[var(--vt-color-orange-50,#FFF4EE)]/50 text-left flex items-center gap-3 transition-all cursor-pointer"
-                  >
-                    <div className="shrink-0 scale-75">{item.illustration}</div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)] truncate">
-                        {item.title}
+              {/* Vertical Scrolling 2-Column Grid of Exact Quick Action Squircle Cards */}
+              <div className="p-5 overflow-y-auto flex-1">
+                <div className="grid grid-cols-2 gap-3.5 justify-items-center">
+                  {ALL_DIRECTOR_QUICK_ACTIONS.map((item) => {
+                    const isAlreadyPinned = slots.includes(item.id);
+                    return (
+                      <div
+                        key={item.id}
+                        onClick={() => handleSelectAction(item.id)}
+                        className={`relative w-full max-w-[172px] h-[162px] bg-white border rounded-xl p-3.5 flex flex-col items-center justify-center text-center transition-all cursor-pointer group ${
+                          isAlreadyPinned
+                            ? "border-[var(--vt-color-orange-400,#F78241)] bg-[var(--vt-color-orange-50,#FFF4EE)]/30 ring-1 ring-[var(--vt-color-orange-300,#FBA674)]"
+                            : "border-[var(--vt-color-border-default,#E2E0EC)] hover:border-[var(--vt-color-orange-400,#F78241)] shadow-xs hover:shadow-md"
+                        }`}
+                      >
+                        {isAlreadyPinned && (
+                          <span className="absolute top-2 right-2 text-[9px] font-bold px-1.5 py-0.5 rounded bg-[var(--vt-color-orange-100,#FFE4D1)] text-[var(--vt-color-orange-700,#B33C08)]">
+                            Pinned
+                          </span>
+                        )}
+
+                        <div className="mb-2.5 scale-90 group-hover:scale-100 transition-transform duration-200">
+                          {item.illustration}
+                        </div>
+
+                        <h3 className="text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)] group-hover:text-[var(--vt-color-orange-700,#B33C08)] tracking-tight leading-snug">
+                          {item.title}
+                        </h3>
                       </div>
-                      <div className="text-[10px] text-[var(--vt-color-neutral-500,#7C7894)] line-clamp-2 mt-0.5">
-                        {item.subtitle}
-                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* ── Message Client: Project Picker Popup (Matches ShareLinkModal Project Card Grid) ── */}
+      {mounted &&
+        isClientChatPickerOpen &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            style={{ fontFamily: "'Outfit', var(--vt-font-sans), sans-serif" }}
+            className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-4 bg-black/45 backdrop-blur-xs font-sans select-none animate-in fade-in duration-150"
+            onClick={() => setIsClientChatPickerOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xl max-h-[88vh] bg-white border border-[var(--vt-color-border-default,#E2E0EC)] rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150"
+            >
+              {/* Header */}
+              <div className="px-5 sm:px-6 py-4 border-b border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3 bg-[var(--vt-color-neutral-50,#F7F7FA)]/80">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-[var(--vt-color-orange-50,#FFF4EE)] text-[var(--vt-color-orange-600,#D84C0B)] border border-[var(--vt-color-orange-200,#FDCAA9)] flex items-center justify-center shrink-0">
+                    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                    </svg>
+                  </div>
+                  <div>
+                    <h2 className="text-base sm:text-lg font-extrabold text-[var(--vt-color-indigo-900,#261A66)] tracking-tight">
+                      Message a Project Client
+                    </h2>
+                    <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)]">
+                      Choose which active project client you want to chat with
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIsClientChatPickerOpen(false)}
+                  title="Close"
+                  className="w-8 h-8 rounded-lg bg-white hover:bg-[var(--vt-color-neutral-100,#EFEEF5)] border border-[var(--vt-color-border-default,#E2E0EC)] text-[var(--vt-color-neutral-600,#5E5A7D)] flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <IconClose className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="flex-1 overflow-y-auto p-5 sm:p-6 flex flex-col gap-4 text-xs">
+                <div>
+                  <label className="block text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)] mb-2.5">
+                    Which project client would you like to message?
+                  </label>
+
+                  {clientChatProjects.length === 0 ? (
+                    <div className="p-6 rounded-xl border border-dashed border-[var(--vt-color-border-default,#E2E0EC)] bg-[var(--vt-color-neutral-50,#F7F7FA)] text-center flex flex-col items-center gap-2">
+                      <p className="font-bold text-xs text-[var(--vt-color-indigo-900,#261A66)]">
+                        No Active Client Projects Yet
+                      </p>
+                      <p className="text-[11px] text-[var(--vt-color-neutral-500,#7C7894)] max-w-xs leading-relaxed">
+                        Once a client accepts a project request with {contractorUser.companyName}, their project will appear here so you can chat directly.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsClientChatPickerOpen(false);
+                          setReqError(null);
+                          setIsSendRequestOpen(true);
+                        }}
+                        className="mt-1 h-8 px-3.5 rounded-lg bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold inline-flex items-center cursor-pointer"
+                      >
+                        Send Project Request
+                      </button>
                     </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {clientChatProjects.map((proj) => {
+                        const isSelected = proj.id === selectedChatProjectId;
+                        return (
+                          <div
+                            key={proj.id}
+                            onClick={() => setSelectedChatProjectId(proj.id)}
+                            onDoubleClick={() => handleOpenSelectedClientChat(proj)}
+                            className={`p-3 rounded-xl border transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+                              isSelected
+                                ? "bg-[var(--vt-color-orange-50,#FFF4EE)] border-[var(--vt-color-orange-500,#EF5F18)] shadow-2xs"
+                                : "bg-white hover:bg-[var(--vt-color-neutral-50,#F7F7FA)] border-[var(--vt-color-border-default,#E2E0EC)]"
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] text-xs line-clamp-1">
+                                  {proj.title}
+                                </p>
+                                <p className="text-[10.5px] text-[var(--vt-color-neutral-500,#7C7894)] mt-0.5 truncate">
+                                  {proj.location}
+                                </p>
+                              </div>
+                              <span
+                                className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${
+                                  isSelected
+                                    ? "bg-[var(--vt-color-orange-500,#EF5F18)] border-[var(--vt-color-orange-500,#EF5F18)] text-white"
+                                    : "border-[var(--vt-color-neutral-300,#CBC8DA)] bg-white"
+                                }`}
+                              >
+                                {isSelected && (
+                                  <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5">
+                                    <polyline points="20 6 9 17 4 12" />
+                                  </svg>
+                                )}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between text-[10.5px] pt-1.5 border-t border-[var(--vt-color-border-default,#E2E0EC)]/60">
+                              <span className="font-bold text-[var(--vt-color-orange-700,#B33C08)]">
+                                {proj.progressPercent}% verified
+                              </span>
+                              <span className="text-[var(--vt-color-neutral-500,#7C7894)] truncate max-w-[130px]">
+                                Client: {proj.clientName}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="px-5 sm:px-6 py-3.5 bg-[var(--vt-color-neutral-50,#F7F7FA)] border-t border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
+                <span className="text-[11px] text-[var(--vt-color-neutral-500,#7C7894)]">
+                  Opens a movable live chat window synced with your client.
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsClientChatPickerOpen(false)}
+                    className="h-8 px-3.5 rounded-lg bg-white hover:bg-[var(--vt-color-neutral-100,#EFEEF5)] border border-[var(--vt-color-border-default,#E2E0EC)] text-[var(--vt-color-neutral-600,#5E5A7D)] text-xs font-bold cursor-pointer"
+                  >
+                    Cancel
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    disabled={clientChatProjects.length === 0}
+                    onClick={() => handleOpenSelectedClientChat()}
+                    className="h-8 px-4 rounded-lg bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition-all cursor-pointer shadow-2xs"
+                  >
+                    Open Live Chat
+                  </button>
+                </div>
               </div>
             </div>
           </div>,

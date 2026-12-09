@@ -1,4 +1,4 @@
-﻿import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -95,8 +95,23 @@ const BANKS = [
 ] as const;
 
 export function OwnerSettingsPage() {
-  const { user, palette, theme, toggleTheme, isDemoMode, toggleDemoMode } =
-    useOwnerMobile();
+  const {
+    user,
+    palette,
+    theme,
+    toggleTheme,
+    isDemoMode,
+    toggleDemoMode,
+    capacity,
+    updateOwnerProfile,
+    notificationPrefs,
+    saveNotificationPrefs,
+    apiBaseUrl,
+    backendOnline,
+    lastSyncedAt,
+    refreshAllData,
+    updateApiBaseUrl,
+  } = useOwnerMobile();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -104,15 +119,18 @@ export function OwnerSettingsPage() {
   // Profile State
   const [fullName, setFullName] = useState(user.fullName);
   const [email, setEmail] = useState(user.email);
-  const [phone, setPhone] = useState('+234 803 456 7890');
-  const [stateRegion, setStateRegion] = useState<string>(REGIONS[0]);
-  const [entityName, setEntityName] = useState('Robinson Prime Holdings Ltd');
-  const [currency, setCurrency] = useState<'NGN' | 'USD'>('NGN');
+  const [phone, setPhone] = useState(user.phone || '+234 803 456 7890');
+  const [stateRegion, setStateRegion] = useState<string>(user.stateRegion || REGIONS[0]);
+  const [entityName, setEntityName] = useState(user.orgName || '');
+  const [currency, setCurrency] = useState<'NGN' | 'USD'>(user.currency || 'NGN');
   const [isRegionOpen, setIsRegionOpen] = useState(false);
 
+  // Backend Server Config
+  const [serverUrlInput, setServerUrlInput] = useState(apiBaseUrl);
+
   // Subscription & Capacity State
-  const [currentTier, setCurrentTier] = useState<TierId>('owner-private');
-  const [extraSlotsCount, setExtraSlotsCount] = useState(0);
+  const [currentTier, setCurrentTier] = useState<TierId>(user.tierId || 'owner-private');
+  const [extraSlotsCount, setExtraSlotsCount] = useState(user.extraSlots || 0);
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('monthly');
   const [buySlotsInput, setBuySlotsInput] = useState(1);
 
@@ -120,32 +138,61 @@ export function OwnerSettingsPage() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [is2FAEnabled, setIs2FAEnabled] = useState(true);
+  const [is2FAEnabled, setIs2FAEnabled] = useState(user.is2FAEnabled);
 
   // Escrow & Banking State
-  const [bankName, setBankName] = useState<string>(BANKS[0]);
+  const [bankName, setBankName] = useState<string>(user.bankName || BANKS[0]);
   const [isBankOpen, setIsBankOpen] = useState(false);
-  const [accountNumber, setAccountNumber] = useState('0123456789');
-  const [accountName, setAccountName] = useState('Robinson Prime Holdings Ltd');
+  const [accountNumber, setAccountNumber] = useState(user.accountNumber || '');
+  const [accountName, setAccountName] = useState(user.accountName || user.fullName);
 
   // Notifications State
-  const [notifyMilestonesPush, setNotifyMilestonesPush] = useState(true);
-  const [notifyMilestonesEmail, setNotifyMilestonesEmail] = useState(true);
-  const [notifyEscrowPush, setNotifyEscrowPush] = useState(true);
-  const [notifyEscrowEmail, setNotifyEscrowEmail] = useState(true);
-  const [notifyEscrowSms, setNotifyEscrowSms] = useState(true);
-  const [notifyDailyDigest, setNotifyDailyDigest] = useState(true);
-  const [notifyQuietHours, setNotifyQuietHours] = useState(true);
+  const [notifyMilestonesPush, setNotifyMilestonesPush] = useState(notificationPrefs.pushMilestones);
+  const [notifyMilestonesEmail, setNotifyMilestonesEmail] = useState(notificationPrefs.emailMilestones);
+  const [notifyEscrowPush, setNotifyEscrowPush] = useState(notificationPrefs.pushEscrow);
+  const [notifyEscrowEmail, setNotifyEscrowEmail] = useState(notificationPrefs.emailEscrow);
+  const [notifyEscrowSms, setNotifyEscrowSms] = useState(notificationPrefs.smsEscrow);
+  const [notifyDailyDigest, setNotifyDailyDigest] = useState(notificationPrefs.dailyDigest);
+  const [notifyQuietHours, setNotifyQuietHours] = useState(notificationPrefs.quietHours);
+
+  useEffect(() => {
+    setFullName(user.fullName);
+    setEmail(user.email);
+    setPhone(user.phone || '');
+    setStateRegion(user.stateRegion || REGIONS[0]);
+    setEntityName(user.orgName || '');
+    setCurrency(user.currency || 'NGN');
+    setCurrentTier(user.tierId || 'owner-private');
+    setExtraSlotsCount(user.extraSlots || 0);
+    setIs2FAEnabled(user.is2FAEnabled);
+    setBankName(user.bankName || BANKS[0]);
+    setAccountNumber(user.accountNumber || '');
+    setAccountName(user.accountName || user.fullName);
+  }, [user]);
+
+  useEffect(() => {
+    setServerUrlInput(apiBaseUrl);
+  }, [apiBaseUrl]);
+
+  useEffect(() => {
+    setNotifyMilestonesPush(notificationPrefs.pushMilestones);
+    setNotifyMilestonesEmail(notificationPrefs.emailMilestones);
+    setNotifyEscrowPush(notificationPrefs.pushEscrow);
+    setNotifyEscrowEmail(notificationPrefs.emailEscrow);
+    setNotifyEscrowSms(notificationPrefs.smsEscrow);
+    setNotifyDailyDigest(notificationPrefs.dailyDigest);
+    setNotifyQuietHours(notificationPrefs.quietHours);
+  }, [notificationPrefs]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    setTimeout(() => setToastMessage(null), 3200);
   };
 
   const baseSlots =
     currentTier === 'owner-private' ? 1 : currentTier === 'owner-portfolio' ? 3 : 10;
   const totalSlots = baseSlots + extraSlotsCount;
-  const usedSlots = isDemoMode ? 3 : 0;
+  const usedSlots = capacity.usedSlots;
   const remainingSlots = Math.max(0, totalSlots - usedSlots);
 
   const activeTierObj = useMemo(
@@ -420,10 +467,80 @@ export function OwnerSettingsPage() {
 
               <View style={[styles.cardFoot, { backgroundColor: palette.surfaceSubtle, borderTopColor: palette.border }]}>
                 <Pressable
-                  onPress={() => showToast('Profile details updated successfully.')}
+                  onPress={async () => {
+                    const res = await updateOwnerProfile({
+                      fullName: fullName.trim(),
+                      newEmail: email.trim(),
+                      phone: phone.trim(),
+                      stateRegion,
+                      orgName: entityName.trim(),
+                      currency,
+                    });
+                    showToast(
+                      res.ok
+                        ? 'Profile details saved & synced across web and mobile.'
+                        : res.error
+                    );
+                  }}
                   style={[styles.primaryBtn, { backgroundColor: palette.brandOrange }]}>
                   <Text style={[styles.primaryBtnText, fontStyle('bold')]}>Save Changes</Text>
                 </Pressable>
+              </View>
+            </View>
+
+            {/* Backend Connection & Live Sync */}
+            <View
+              style={[
+                styles.card,
+                { backgroundColor: palette.surface, borderColor: palette.border },
+              ]}>
+              <View style={[styles.cardHead, { backgroundColor: palette.surfaceSubtle, borderBottomColor: palette.border }]}>
+                <Text style={[styles.cardHeadTitle, fontStyle('bold'), { color: palette.textPrimary }]}>
+                  Backend Sync ({backendOnline ? 'Connected' : 'Offline'})
+                </Text>
+                <Text style={[styles.cardHeadSub, fontStyle('regular'), { color: palette.textMuted }]}>
+                  {lastSyncedAt
+                    ? `Last synced at ${lastSyncedAt} · Shared with Vantaged Web & Company Portal`
+                    : 'Connect to your running Vantaged web server on port 3000'}
+                </Text>
+              </View>
+              <View style={styles.cardBody}>
+                <View style={{ gap: 4 }}>
+                  <Text style={[styles.fieldLabel, fontStyle('bold'), { color: palette.textPrimary }]}>
+                    Vantaged Server URL
+                  </Text>
+                  <TextInput
+                    value={serverUrlInput}
+                    onChangeText={setServerUrlInput}
+                    placeholder="http://192.168.x.x:3000"
+                    placeholderTextColor={palette.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={[
+                      styles.input,
+                      fontStyle('medium'),
+                      { backgroundColor: palette.surfaceSubtle, borderColor: palette.border, color: palette.textPrimary },
+                    ]}
+                  />
+                </View>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <Pressable
+                    onPress={async () => {
+                      const next = await updateApiBaseUrl(serverUrlInput.trim() || null);
+                      showToast(`Backend URL updated to ${next}`);
+                    }}
+                    style={[styles.primaryBtn, { backgroundColor: '#261A66', flex: 1 }]}>
+                    <Text style={[styles.primaryBtnText, fontStyle('bold')]}>Save Server URL</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={async () => {
+                      await refreshAllData();
+                      showToast('Synced latest projects & messages from server.');
+                    }}
+                    style={[styles.primaryBtn, { backgroundColor: palette.brandOrange, flex: 1 }]}>
+                    <Text style={[styles.primaryBtnText, fontStyle('bold')]}>Sync Now</Text>
+                  </Pressable>
+                </View>
               </View>
             </View>
 
@@ -603,9 +720,14 @@ export function OwnerSettingsPage() {
                       </View>
                     ) : (
                       <Pressable
-                        onPress={() => {
+                        onPress={async () => {
                           setCurrentTier(tier.id);
-                          showToast(`Switched to ${tier.name} plan.`);
+                          const res = await updateOwnerProfile({ tierId: tier.id });
+                          showToast(
+                            res.ok
+                              ? `Switched to ${tier.name} plan (synced to account).`
+                              : res.error
+                          );
                         }}
                         style={[styles.primaryBtn, { backgroundColor: '#261A66' }]}>
                         <Text style={[styles.primaryBtnText, fontStyle('bold')]}>
@@ -651,9 +773,15 @@ export function OwnerSettingsPage() {
                 </View>
 
                 <Pressable
-                  onPress={() => {
-                    setExtraSlotsCount((p) => p + buySlotsInput);
-                    showToast(`Added ${buySlotsInput} extra project slot(s).`);
+                  onPress={async () => {
+                    const nextSlots = extraSlotsCount + buySlotsInput;
+                    setExtraSlotsCount(nextSlots);
+                    const res = await updateOwnerProfile({ addExtraSlots: buySlotsInput });
+                    showToast(
+                      res.ok
+                        ? `Added ${buySlotsInput} extra project slot(s) to your account.`
+                        : res.error
+                    );
                   }}
                   style={[styles.primaryBtn, { backgroundColor: palette.brandOrange }]}>
                   <Text style={[styles.primaryBtnText, fontStyle('bold')]}>
@@ -741,11 +869,28 @@ export function OwnerSettingsPage() {
 
               <View style={[styles.cardFoot, { backgroundColor: palette.surfaceSubtle, borderTopColor: palette.border }]}>
                 <Pressable
-                  onPress={() => {
-                    setCurrentPassword('');
-                    setNewPassword('');
-                    setConfirmPassword('');
-                    showToast('Security and password settings saved.');
+                  onPress={async () => {
+                    if (!newPassword || newPassword.length < 6) {
+                      showToast('New password must be at least 6 characters.');
+                      return;
+                    }
+                    if (newPassword !== confirmPassword) {
+                      showToast('New passwords do not match.');
+                      return;
+                    }
+                    const res = await updateOwnerProfile({
+                      currentPassword: currentPassword || undefined,
+                      newPassword,
+                      is2FAEnabled,
+                    });
+                    if (res.ok) {
+                      setCurrentPassword('');
+                      setNewPassword('');
+                      setConfirmPassword('');
+                      showToast('Password updated across web & mobile.');
+                    } else {
+                      showToast(res.error);
+                    }
                   }}
                   style={[styles.primaryBtn, { backgroundColor: palette.brandOrange }]}>
                   <Text style={[styles.primaryBtnText, fontStyle('bold')]}>Update Password</Text>
@@ -881,7 +1026,16 @@ export function OwnerSettingsPage() {
 
             <View style={[styles.cardFoot, { backgroundColor: palette.surfaceSubtle, borderTopColor: palette.border }]}>
               <Pressable
-                onPress={() => showToast('Escrow settlement bank account saved.')}
+                onPress={async () => {
+                  const res = await updateOwnerProfile({
+                    bankName,
+                    accountNumber: accountNumber.trim(),
+                    accountName: accountName.trim(),
+                  });
+                  showToast(
+                    res.ok ? 'Escrow settlement bank account saved & synced.' : res.error
+                  );
+                }}
                 style={[styles.primaryBtn, { backgroundColor: palette.brandOrange }]}>
                 <Text style={[styles.primaryBtnText, fontStyle('bold')]}>
                   Save Settlement Account
@@ -1012,7 +1166,18 @@ export function OwnerSettingsPage() {
 
             <View style={[styles.cardFoot, { backgroundColor: palette.surfaceSubtle, borderTopColor: palette.border }]}>
               <Pressable
-                onPress={() => showToast('Notification channel preferences updated.')}
+                onPress={async () => {
+                  await saveNotificationPrefs({
+                    pushMilestones: notifyMilestonesPush,
+                    emailMilestones: notifyMilestonesEmail,
+                    pushEscrow: notifyEscrowPush,
+                    emailEscrow: notifyEscrowEmail,
+                    smsEscrow: notifyEscrowSms,
+                    dailyDigest: notifyDailyDigest,
+                    quietHours: notifyQuietHours,
+                  });
+                  showToast('Notification channel preferences saved.');
+                }}
                 style={[styles.primaryBtn, { backgroundColor: palette.brandOrange }]}>
                 <Text style={[styles.primaryBtnText, fontStyle('bold')]}>Save Preferences</Text>
               </Pressable>

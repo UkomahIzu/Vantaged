@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Image,
   Modal,
@@ -32,14 +32,30 @@ const DISCIPLINES: Array<'All' | OwnerMobileClientRepItem['discipline']> = [
 const STATES = ['All States', 'Lagos', 'Abuja FCT'] as const;
 
 export function OwnerRepresentativesPage() {
-  const { palette, isDemoMode } = useOwnerMobile();
+  const {
+    palette,
+    isDemoMode,
+    liveActiveProjects,
+    liveClientReps,
+    saveClientReps,
+  } = useOwnerMobile();
 
-  const [reps, setReps] = useState<OwnerMobileClientRepItem[]>(
-    isDemoMode ? DEMO_OWNER_CLIENT_REPS : []
+  const [demoReps, setDemoReps] = useState<OwnerMobileClientRepItem[]>(
+    DEMO_OWNER_CLIENT_REPS
   );
+  const reps = isDemoMode ? demoReps : liveClientReps;
+
+  const updateReps = (
+    updater: (prev: OwnerMobileClientRepItem[]) => OwnerMobileClientRepItem[]
+  ) => {
+    if (isDemoMode) {
+      setDemoReps(updater);
+    } else {
+      saveClientReps(updater(liveClientReps));
+    }
+  };
 
   useEffect(() => {
-    setReps(isDemoMode ? DEMO_OWNER_CLIENT_REPS : []);
     setSelectedRep(null);
     setManagingPermissionsRep(null);
   }, [isDemoMode]);
@@ -80,13 +96,17 @@ export function OwnerRepresentativesPage() {
   const [isSiteDropdownOpen, setIsSiteDropdownOpen] = useState(false);
   const [inviteSuccessNotice, setInviteSuccessNotice] = useState(false);
 
-  const ownerProjectTitles = useMemo(
-    () =>
-      isDemoMode
-        ? DEMO_OWNER_FOLDER_PROJECTS.map((p) => p.title)
-        : ['No active projects yet'],
-    [isDemoMode]
-  );
+  const ownerProjectTitles = useMemo(() => {
+    if (isDemoMode) return DEMO_OWNER_FOLDER_PROJECTS.map((p) => p.title);
+    if (liveActiveProjects.length > 0) return liveActiveProjects.map((p) => p.title);
+    return ['No active projects yet'];
+  }, [isDemoMode, liveActiveProjects]);
+
+  useEffect(() => {
+    if (ownerProjectTitles.length > 0 && !ownerProjectTitles.includes(inviteProject)) {
+      setInviteProject(ownerProjectTitles[0]);
+    }
+  }, [ownerProjectTitles, inviteProject]);
 
   const isFilterActive =
     selectedDiscipline !== 'All' ||
@@ -127,7 +147,7 @@ export function OwnerRepresentativesPage() {
   const activePercentage = Math.round((activePermissionsCount / 7) * 100);
 
   const handleToggleFavorite = (repId: string) => {
-    setReps((prev) =>
+    updateReps((prev) =>
       prev.map((r) => (r.id === repId ? { ...r, isFavorite: !r.isFavorite } : r))
     );
   };
@@ -149,7 +169,7 @@ export function OwnerRepresentativesPage() {
 
   const handleSavePermissions = () => {
     if (!managingPermissionsRep) return;
-    setReps((prev) =>
+    updateReps((prev) =>
       prev.map((r) =>
         r.id === managingPermissionsRep.id
           ? {
@@ -174,12 +194,13 @@ export function OwnerRepresentativesPage() {
 
   const handleSendInvite = () => {
     if (!inviteName.trim() || !inviteEmail.trim()) return;
+    const matchedProj = liveActiveProjects.find((p) => p.title === inviteProject);
     const newRep: OwnerMobileClientRepItem = {
       id: `rep-${Date.now()}`,
       name: inviteName.trim(),
       title: inviteTitle.trim() || 'Independent Client Representative',
       discipline: inviteDiscipline,
-      location: 'Lekki, Lagos',
+      location: matchedProj?.location || 'Lekki, Lagos',
       state: 'Lagos',
       stagesVerifiedCount: 0,
       licenseNumber: 'Accreditation Verification Pending',
@@ -194,25 +215,25 @@ export function OwnerRepresentativesPage() {
       mandateSummary: `Authorized client representative appointed to oversee milestones and quality assurance for ${inviteProject}.`,
       assignedProjects: [
         {
-          id: `proj-${Date.now()}`,
+          id: matchedProj?.id || `proj-${Date.now()}`,
           title: inviteProject,
           roleOnProject: inviteTitle.trim() || 'Client Representative',
-          progressPercent: 50,
+          progressPercent: matchedProj?.progressPercent ?? 0,
           status: 'Active Construction',
         },
       ],
       permissions: {
-        viewProgress: true,
-        approveStages: true,
+        viewProgress: false,
+        approveStages: false,
         managePayments: false,
-        changeRequests: true,
-        messageContractor: true,
+        changeRequests: false,
+        messageContractor: false,
         manageShareLinks: false,
         invitePeople: false,
       },
     };
 
-    setReps((prev) => [newRep, ...prev]);
+    updateReps((prev) => [newRep, ...prev]);
     setInviteSuccessNotice(true);
     setTimeout(() => {
       setInviteSuccessNotice(false);

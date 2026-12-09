@@ -698,7 +698,7 @@ export function OwnerSettingsPage() {
                         {totalSlots} Concurrent Site{totalSlots > 1 ? "s" : ""}
                       </p>
                       <p className="text-[11px] text-[var(--vt-color-neutral-500,#7C7894)] mt-0.5">
-                        {baseSlots} plan slot{baseSlots > 1 ? "s" : ""} + {extraSlotsCount} à la carte slot{extraSlotsCount === 1 ? "" : "s"}
+                        {baseSlots} plan slot{baseSlots > 1 ? "s" : ""} + {extraSlotsCount} extra slot{extraSlotsCount === 1 ? "" : "s"}
                       </p>
                     </div>
 
@@ -816,7 +816,7 @@ export function OwnerSettingsPage() {
                         Enterprise Tier Active: Estate Developer
                       </h3>
                       <p className="text-xs text-[var(--vt-color-neutral-600,#5E5A7D)] mt-0.5">
-                        You have 10 concurrent active project slots included. Need more? Add à la carte slots below anytime.
+                        You have 10 concurrent active project slots included. Need more? Add extra slots below anytime.
                       </p>
                     </div>
                   </div>
@@ -1148,7 +1148,7 @@ export function OwnerSettingsPage() {
                       </div>
                       <div>
                         <h3 className="text-base font-extrabold text-[var(--vt-color-indigo-900,#261A66)]">
-                          Buy Extra Project Slots (À La Carte Capacity)
+                          Buy Extra Project Slots (Pay-As-You-Go)
                         </h3>
                         <p className="text-xs text-[var(--vt-color-neutral-600,#5E5A7D)] mt-1 max-w-2xl">
                           {ownerPricing.extraSlotNotice.desc || "Need an auxiliary construction slot without jumping to a higher subscription tier? Buy single project slots anytime for guest houses, gatehouse development, boundary walls, or additional properties."}
@@ -1265,7 +1265,7 @@ export function OwnerSettingsPage() {
                         </div>
                         <div>
                           <p className="text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)]">
-                            {extraSlotsCount} À La Carte Project Slot{extraSlotsCount > 1 ? "s" : ""} Currently Active
+                            {extraSlotsCount} Extra Project Slot{extraSlotsCount > 1 ? "s" : ""} Currently Active
                           </p>
                           <p className="text-[11px] text-[var(--vt-color-neutral-600,#5E5A7D)]">
                             Billed at +₦{(extraSlotsCount * extraSlotUnitPriceNGN).toLocaleString()} / month · Renews monthly with your subscription

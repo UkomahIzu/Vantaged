@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { DirectorSidebarNav } from "../components/DirectorSidebarNav";
 import { DirectorHeaderBar } from "../components/DirectorHeaderBar";
 import { useScrollRestoration } from "../../../client/Owner dashboard/hooks/useScrollRestoration";
+import { VantagedCheckbox } from "../../../shared/VantagedCheckbox";
 import { useDirectorDemoMode } from "../hooks/useDirectorDemoMode";
 import {
   CONTRACTOR_SYNC_EVENT,
@@ -522,7 +523,7 @@ export function DirectorNotificationsPage() {
             </div>
 
             <div className="p-5 flex flex-col gap-3 text-xs">
-              <div className="p-3 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
+              <div className="p-3.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
                 <div>
                   <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)]">
                     Payment Receipt Confirmations
@@ -531,29 +532,21 @@ export function DirectorNotificationsPage() {
                     3-day SLA tranche confirmation alerts
                   </p>
                 </div>
-                <div className="flex items-center gap-2.5 shrink-0 text-[11px] font-semibold">
-                  <label className="flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.pushReceipts}
-                      onChange={(e) => setSettings({ ...settings, pushReceipts: e.target.checked })}
-                      className="accent-[var(--vt-color-orange-500,#EF5F18)]"
-                    />
-                    Push
-                  </label>
-                  <label className="flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.emailReceipts}
-                      onChange={(e) => setSettings({ ...settings, emailReceipts: e.target.checked })}
-                      className="accent-[var(--vt-color-orange-500,#EF5F18)]"
-                    />
-                    Email
-                  </label>
+                <div className="flex items-center gap-2 shrink-0">
+                  <VantagedCheckbox
+                    label="Push"
+                    checked={settings.pushReceipts}
+                    onChange={(val) => setSettings({ ...settings, pushReceipts: val })}
+                  />
+                  <VantagedCheckbox
+                    label="Email"
+                    checked={settings.emailReceipts}
+                    onChange={(val) => setSettings({ ...settings, emailReceipts: val })}
+                  />
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
+              <div className="p-3.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
                 <div>
                   <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)]">
                     Client Project Requests &amp; Negotiations
@@ -562,29 +555,21 @@ export function DirectorNotificationsPage() {
                     Incoming briefs, price chat &amp; plan approvals
                   </p>
                 </div>
-                <div className="flex items-center gap-2.5 shrink-0 text-[11px] font-semibold">
-                  <label className="flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.pushRequests}
-                      onChange={(e) => setSettings({ ...settings, pushRequests: e.target.checked })}
-                      className="accent-[var(--vt-color-orange-500,#EF5F18)]"
-                    />
-                    Push
-                  </label>
-                  <label className="flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.emailRequests}
-                      onChange={(e) => setSettings({ ...settings, emailRequests: e.target.checked })}
-                      className="accent-[var(--vt-color-orange-500,#EF5F18)]"
-                    />
-                    Email
-                  </label>
+                <div className="flex items-center gap-2 shrink-0">
+                  <VantagedCheckbox
+                    label="Push"
+                    checked={settings.pushRequests}
+                    onChange={(val) => setSettings({ ...settings, pushRequests: val })}
+                  />
+                  <VantagedCheckbox
+                    label="Email"
+                    checked={settings.emailRequests}
+                    onChange={(val) => setSettings({ ...settings, emailRequests: val })}
+                  />
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
+              <div className="p-3.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
                 <div>
                   <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)]">
                     Stage Inspections &amp; Disputes
@@ -593,25 +578,17 @@ export function DirectorNotificationsPage() {
                     Punch lists, stage approvals &amp; cure clocks
                   </p>
                 </div>
-                <div className="flex items-center gap-2.5 shrink-0 text-[11px] font-semibold">
-                  <label className="flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.pushStages}
-                      onChange={(e) => setSettings({ ...settings, pushStages: e.target.checked })}
-                      className="accent-[var(--vt-color-orange-500,#EF5F18)]"
-                    />
-                    Push
-                  </label>
-                  <label className="flex items-center gap-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.emailStages}
-                      onChange={(e) => setSettings({ ...settings, emailStages: e.target.checked })}
-                      className="accent-[var(--vt-color-orange-500,#EF5F18)]"
-                    />
-                    Email
-                  </label>
+                <div className="flex items-center gap-2 shrink-0">
+                  <VantagedCheckbox
+                    label="Push"
+                    checked={settings.pushStages}
+                    onChange={(val) => setSettings({ ...settings, pushStages: val })}
+                  />
+                  <VantagedCheckbox
+                    label="Email"
+                    checked={settings.emailStages}
+                    onChange={(val) => setSettings({ ...settings, emailStages: val })}
+                  />
                 </div>
               </div>
             </div>

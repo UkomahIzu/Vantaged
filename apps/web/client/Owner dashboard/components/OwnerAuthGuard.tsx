@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   AUTH_CHANGE_EVENT,
@@ -13,8 +13,17 @@ export function OwnerAuthGuard({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<"checking" | "authenticated" | "redirecting">(
     "checking"
   );
+  const lastHydrateRef = useRef<number>(0);
 
   useEffect(() => {
+    const hydrateThrottled = async (force = false) => {
+      if (typeof document !== "undefined" && document.hidden && !force) return;
+      const now = Date.now();
+      if (!force && now - lastHydrateRef.current < 15_000) return;
+      lastHydrateRef.current = now;
+      await hydrateOwnerPortalFromBackend();
+    };
+
     const verify = async () => {
       const session = getOwnerSession();
       if (!session) {
@@ -22,24 +31,35 @@ export function OwnerAuthGuard({ children }: { children: React.ReactNode }) {
         router.replace("/login");
       } else {
         setStatus("authenticated");
-        await hydrateOwnerPortalFromBackend();
+        await hydrateThrottled(true);
       }
     };
 
     verify();
+
+    // Gentle 30s background sync only while tab is visible
     const interval = setInterval(() => {
-      if (getOwnerSession()) hydrateOwnerPortalFromBackend();
-    }, 5000);
+      if (getOwnerSession()) hydrateThrottled(false);
+    }, 30_000);
+
     const onFocus = () => {
-      if (getOwnerSession()) hydrateOwnerPortalFromBackend();
+      if (getOwnerSession()) hydrateThrottled(false);
     };
+
+    // Only react to storage changes for the owner auth key (never trigger ping-pong loops on sync keys!)
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key.includes("vantaged_owner_session")) {
+        verify();
+      }
+    };
+
     window.addEventListener(AUTH_CHANGE_EVENT, verify);
-    window.addEventListener("storage", verify);
+    window.addEventListener("storage", onStorage);
     window.addEventListener("focus", onFocus);
     return () => {
       clearInterval(interval);
       window.removeEventListener(AUTH_CHANGE_EVENT, verify);
-      window.removeEventListener("storage", verify);
+      window.removeEventListener("storage", onStorage);
       window.removeEventListener("focus", onFocus);
     };
   }, [router]);
