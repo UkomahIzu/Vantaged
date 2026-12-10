@@ -14,7 +14,7 @@ export async function GET(request: Request) {
   const ownerId = searchParams.get("ownerId");
   const companyId = searchParams.get("companyId");
   const companyName = searchParams.get("companyName")?.trim().toLowerCase();
-  const projects = readDbJson<any[]>(FILE, []);
+  const projects = await readDbJson<any[]>(FILE, []);
 
   let filtered = projects;
   if (ownerId) {
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const projects = readDbJson<any[]>(FILE, []);
+    const projects = await readDbJson<any[]>(FILE, []);
     const idx = projects.findIndex((p) => p.id === project.id);
     const record = {
       ...project,
@@ -57,7 +57,7 @@ export async function POST(request: Request) {
       projects.unshift(record);
     }
 
-    writeDbJson(FILE, projects);
+    await writeDbJson(FILE, projects);
     return NextResponse.json({ success: true, data: record });
   } catch (err) {
     console.error("[api/projects] POST error:", err);
@@ -73,7 +73,7 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ success: false, error: "Project id required." }, { status: 400 });
     }
 
-    const projects = readDbJson<any[]>(FILE, []);
+    const projects = await readDbJson<any[]>(FILE, []);
     const idx = projects.findIndex((p) => p.id === id);
     if (idx === -1) {
       return NextResponse.json({ success: false, error: "Project not found." }, { status: 404 });
@@ -84,7 +84,7 @@ export async function PATCH(request: Request) {
       ...updates,
       updatedAt: new Date().toISOString(),
     };
-    writeDbJson(FILE, projects);
+    await writeDbJson(FILE, projects);
     return NextResponse.json({ success: true, data: projects[idx] });
   } catch (err) {
     console.error("[api/projects] PATCH error:", err);

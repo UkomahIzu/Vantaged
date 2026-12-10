@@ -13,6 +13,7 @@ import {
   type SharedChatMessage,
   type SharedConversationThread,
 } from "../../../shared/vantagedSyncBridge";
+import { uploadFileToVantagedStorage } from "../../../shared/vantagedMedia";
 import { getOwnerSession, getContractorSession } from "../../../shared/vantagedAuth";
 
 export interface FloatingChatTarget {
@@ -452,14 +453,18 @@ export function DraggableChatWindow({
     dispatchMessage(inputText);
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const isImage = file.type.startsWith("image/");
+    const uploaded = await uploadFileToVantagedStorage(file, {
+      bucket: "chat",
+      projectId: projectId || undefined,
+    });
     const attachment: ChatMessage["attachment"] = {
       type: isImage ? "image" : "file",
       name: file.name,
-      url: isImage ? URL.createObjectURL(file) : undefined,
+      url: uploaded.ok ? uploaded.viewUrl : undefined,
     };
     dispatchMessage(
       isImage ? `Shared photo: ${file.name}` : `Attached document: ${file.name}`,

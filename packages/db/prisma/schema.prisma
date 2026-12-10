@@ -478,10 +478,11 @@ model BankAccount {
   contractor    Contractor        @relation(fields: [contractorId], references: [id])
   bankCode      String
   bankName      String
-  accountNumber String
-  accountName   String                                 // resolved by lookup
-  nameMatchesCac Boolean
-  status        BankAccountStatus @default(ACTIVE)
+  accountNumber          String
+  accountName            String                                 // resolved by lookup
+  nameMatchesCac         Boolean
+  paystackRecipientCode  String?
+  status                 BankAccountStatus @default(ACTIVE)
   createdById   String            @db.Uuid
   createdAt     DateTime          @default(now())
   receipts      PaymentReceipt[]
@@ -953,10 +954,14 @@ model ShareLink {
   kind        ShareLinkKind
   tokenHash   String        @unique
   createdById String        @db.Uuid
-  label       String?
-  expiresAt   DateTime?
-  revokedAt   DateTime?
-  createdAt   DateTime      @default(now())
+  label          String?
+  recipientEmail String?
+  viewsCount     Int           @default(0)
+  activeViewers  Json?
+  lastViewedAt   DateTime?
+  expiresAt      DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime      @default(now())
 }
 
 // ─────────────────────────── Rewards ───────────────────────────
@@ -1114,4 +1119,11 @@ model SupportTicket {
   assignedTo  String?      @db.Uuid
   createdAt   DateTime     @default(now())
   closedAt    DateTime?
+}
+
+/// Indexed JSONB document store for dynamic platform collections (pricing, presets, project-state).
+model PortalStore {
+  key       String   @id
+  data      Json
+  updatedAt DateTime @updatedAt
 }

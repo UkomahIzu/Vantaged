@@ -68,7 +68,7 @@ export async function GET(request: Request) {
   const recipientEmail = searchParams.get("recipientEmail");
   const recipientCompanyName = searchParams.get("recipientCompanyName");
 
-  const items = readDbJson<any[]>(FILE, []);
+  const items = await readDbJson<any[]>(FILE, []);
   const filtered = items.filter((n) =>
     matchesRecipient(n, {
       recipientType,
@@ -84,7 +84,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const items = readDbJson<any[]>(FILE, []);
+    const items = await readDbJson<any[]>(FILE, []);
     const created = {
       ...body,
       id: body.id || `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -93,7 +93,7 @@ export async function POST(request: Request) {
       createdAt: new Date().toISOString(),
     };
     const deduped = items.filter((i) => i.id !== created.id);
-    writeDbJson(FILE, [created, ...deduped].slice(0, 200));
+    await writeDbJson(FILE, [created, ...deduped].slice(0, 200));
     return NextResponse.json({ success: true, data: created });
   } catch (err) {
     console.error("[api/notifications] POST error:", err);
@@ -112,7 +112,7 @@ export async function PATCH(request: Request) {
       ids,
       markAllRead,
     } = body || {};
-    const items = readDbJson<any[]>(FILE, []);
+    const items = await readDbJson<any[]>(FILE, []);
     const idSet = Array.isArray(ids) ? new Set(ids) : null;
 
     const updated = items.map((n) => {
@@ -131,7 +131,7 @@ export async function PATCH(request: Request) {
       return n;
     });
 
-    writeDbJson(FILE, updated);
+    await writeDbJson(FILE, updated);
     return NextResponse.json({ success: true });
   } catch (err) {
     console.error("[api/notifications] PATCH error:", err);
@@ -150,7 +150,7 @@ export async function DELETE(request: Request) {
 
     const targetId = queryId || body?.id;
     const clearAll = Boolean(body?.clearAll);
-    const items = readDbJson<any[]>(FILE, []);
+    const items = await readDbJson<any[]>(FILE, []);
 
     let updated = items;
     if (targetId) {
@@ -167,7 +167,7 @@ export async function DELETE(request: Request) {
       );
     }
 
-    writeDbJson(FILE, updated);
+    await writeDbJson(FILE, updated);
     return NextResponse.json({ success: true });
   } catch (err) {
     console.error("[api/notifications] DELETE error:", err);

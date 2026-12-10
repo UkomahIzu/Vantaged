@@ -568,24 +568,6 @@ export function OwnerSettingsPage() {
                   />
                 </View>
 
-                <View style={[styles.divider, { backgroundColor: palette.border }]} />
-
-                <View style={styles.switchRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.fieldLabel, fontStyle('bold'), { color: palette.textPrimary }]}>
-                      Demo Data Mode
-                    </Text>
-                    <Text style={[styles.cardHeadSub, fontStyle('regular'), { color: palette.textMuted }]}>
-                      Preview sample Nigerian builds, escrow ledger, and milestone alerts
-                    </Text>
-                  </View>
-                  <Switch
-                    value={isDemoMode}
-                    onValueChange={toggleDemoMode}
-                    trackColor={{ false: palette.border, true: palette.brandOrange }}
-                    thumbColor="#FFFFFF"
-                  />
-                </View>
               </View>
             </View>
           </View>

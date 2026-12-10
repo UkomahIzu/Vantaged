@@ -243,38 +243,7 @@ export function DirectorSidebarNav({
     .map((p) => p.charAt(0).toUpperCase())
     .join("");
 
-  const renderDemoToggle = () => (
-    <div className="pt-2 border-t border-[var(--vt-color-neutral-100,#EFEEF5)] px-1">
-      <div className="p-2.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-2 shadow-2xs">
-        <div className="flex flex-col min-w-0">
-          <span className="text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)]">
-            Demo Data
-          </span>
-          <span className="text-[10px] text-[var(--vt-color-neutral-500,#7C7894)] truncate font-sans">
-            {isDemoMode ? "Mock company builds" : "Live state (Real data)"}
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={toggleDemoMode}
-          role="switch"
-          aria-checked={isDemoMode}
-          title={isDemoMode ? "Switch to Empty State" : "Switch to Demo Data"}
-          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-            isDemoMode
-              ? "bg-[var(--vt-color-orange-500,#EF5F18)]"
-              : "bg-[var(--vt-color-neutral-300,#CBC8DA)]"
-          }`}
-        >
-          <span
-            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-              isDemoMode ? "translate-x-4" : "translate-x-0"
-            }`}
-          />
-        </button>
-      </div>
-    </div>
-  );
+  const renderDemoToggle = () => null;
 
   const renderUserCard = () => (
     <div className="pt-2.5 border-t border-[var(--vt-color-neutral-100,#EFEEF5)] px-1 relative">

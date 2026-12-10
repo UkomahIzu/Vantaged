@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { VantagedSelect } from "../../../client/Owner dashboard/components/VantagedSelect";
 import { openFloatingProjectChat } from "../../../client/Owner dashboard/components/DraggableChatWindow";
+import { uploadFileToVantagedStorage } from "../../../shared/vantagedMedia";
 import {
   IconArrowLeft,
   IconArrowRight,
@@ -477,7 +478,7 @@ export function DirectorQuickActions() {
     setUploadedFileSize("");
   };
 
-  const handleProofFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleProofFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadedFileName(file.name);
@@ -488,14 +489,12 @@ export function DirectorQuickActions() {
     if (!proofTitle.trim()) {
       setProofTitle(file.name.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " "));
     }
-    if (file.type.startsWith("image/")) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === "string") {
-          setUploadedPreviewUrl(reader.result);
-        }
-      };
-      reader.readAsDataURL(file);
+    const uploaded = await uploadFileToVantagedStorage(file, {
+      bucket: "proof",
+      projectId: selectedProofProject?.id,
+    });
+    if (uploaded.ok) {
+      setUploadedPreviewUrl(uploaded.viewUrl);
     } else {
       setUploadedPreviewUrl(undefined);
     }

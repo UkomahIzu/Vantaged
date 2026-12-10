@@ -7,8 +7,8 @@ import { signInOwner, signInOwnerWithGoogle } from "../../../shared/vantagedAuth
 
 export function OwnerLoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState("Uko@gmail.com");
-  const [password, setPassword] = useState("123456789$$");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -25,7 +25,7 @@ export function OwnerLoginPage() {
       return;
     }
 
-    router.push("/owner/dashboard");
+    window.location.assign("/owner/dashboard");
   };
 
   const handleGoogleLogin = async () => {
@@ -39,7 +39,7 @@ export function OwnerLoginPage() {
       return;
     }
 
-    router.push("/owner/dashboard");
+    window.location.assign("/owner/dashboard");
   };
 
   return (

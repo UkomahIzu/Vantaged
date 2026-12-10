@@ -1,44 +1,12 @@
 import { NextResponse } from "next/server";
-import fs from "fs";
-import path from "path";
+import { readPortalStore, writePortalStore } from "@vantaged/db";
 
 export const dynamic = "force-dynamic";
 
-function getStoragePath(): string {
-  const candidates = [
-    path.join(process.cwd(), "packages", "db", "data", "legal-update-requests.json"),
-    path.join(process.cwd(), "..", "..", "packages", "db", "data", "legal-update-requests.json"),
-    path.join(process.cwd(), "..", "packages", "db", "data", "legal-update-requests.json"),
-  ];
-  for (const p of candidates) {
-    if (fs.existsSync(/*turbopackIgnore: true*/ p)) return p;
-  }
-  const fallbackDir = path.join(process.cwd(), "data");
-  if (!fs.existsSync(fallbackDir)) {
-    fs.mkdirSync(fallbackDir, { recursive: true });
-  }
-  return path.join(fallbackDir, "legal-update-requests.json");
-}
-
-function readRequests(): any[] {
-  const filePath = getStoragePath();
-  try {
-    if (fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
-      return JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ filePath, "utf8"));
-    }
-  } catch (err) {
-    console.error("Failed to read legal update requests:", err);
-  }
-  return [];
-}
-
-function writeRequests(requests: any[]): void {
-  const filePath = getStoragePath();
-  fs.writeFileSync(/*turbopackIgnore: true*/ filePath, JSON.stringify(requests, null, 2), "utf8");
-}
+const LEGAL_KEY = "legal-update-requests";
 
 export async function GET() {
-  const requests = readRequests();
+  const requests = await readPortalStore<any[]>(LEGAL_KEY, []);
   return NextResponse.json({ success: true, data: requests });
 }
 
@@ -53,7 +21,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const requests = readRequests();
+    const requests = await readPortalStore<any[]>(LEGAL_KEY, []);
     const newRequest = {
       id: `LUR-${Date.now().toString().slice(-6)}`,
       companyName,
@@ -65,8 +33,7 @@ export async function POST(request: Request) {
       status: "PENDING",
       submittedAt: new Date().toISOString(),
     };
-    const updated = [newRequest, ...requests];
-    writeRequests(updated);
+    await writePortalStore(LEGAL_KEY, [newRequest, ...requests]);
     return NextResponse.json({ success: true, data: newRequest });
   } catch (err) {
     console.error("Failed to create legal update request:", err);

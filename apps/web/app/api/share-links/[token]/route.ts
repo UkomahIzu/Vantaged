@@ -80,11 +80,11 @@ export interface PublicShareProjectPayload {
   recentUpdates: PublicShareUpdateItem[];
 }
 
-function buildPublicProjectPayload(
+async function buildPublicProjectPayload(
   link: StoredShareLink
-): PublicShareProjectPayload | null {
-  const projects = readDbJson<any[]>("projects.json", []);
-  const state = readDbJson<Record<string, any>>("project-state.json", {});
+): Promise<PublicShareProjectPayload | null> {
+  const projects = await readDbJson<any[]>("projects.json", []);
+  const state = await readDbJson<Record<string, any>>("project-state.json", {});
 
   const proj = projects.find((p) => p?.id === link.projectId);
   const ownerStagesRaw = state[`vantaged_stages_${link.projectId}`];
@@ -340,7 +340,7 @@ export async function GET(
   const viewerId = searchParams.get("viewerId")?.trim() || "";
 
   const now = Date.now();
-  const links = readDbJson<StoredShareLink[]>(SHARE_LINKS_FILE, []);
+  const links = await readDbJson<StoredShareLink[]>(SHARE_LINKS_FILE, []);
   const idx = links.findIndex((l) => l.token === token);
 
   if (idx === -1) {
@@ -411,11 +411,11 @@ export async function GET(
       activeViewers: prunedActive,
       recentViewHits: recentHits,
     };
-    writeDbJson(SHARE_LINKS_FILE, links);
+    await writeDbJson(SHARE_LINKS_FILE, links);
   }
 
   const updatedLink = links[idx];
-  const projectPayload = buildPublicProjectPayload(updatedLink);
+  const projectPayload = await buildPublicProjectPayload(updatedLink);
 
   return NextResponse.json({
     success: true,
@@ -436,7 +436,7 @@ export async function POST(
     const action = body?.action === "leave" ? "leave" : "heartbeat";
 
     const now = Date.now();
-    const links = readDbJson<StoredShareLink[]>(SHARE_LINKS_FILE, []);
+    const links = await readDbJson<StoredShareLink[]>(SHARE_LINKS_FILE, []);
     const idx = links.findIndex((l) => l.token === token);
 
     if (idx === -1) {
@@ -457,7 +457,7 @@ export async function POST(
         activeViewers: prunedActive,
         ...(action === "heartbeat" ? { lastViewedAt: new Date(now).toISOString() } : {}),
       };
-      writeDbJson(SHARE_LINKS_FILE, links);
+      await writeDbJson(SHARE_LINKS_FILE, links);
     }
 
     const meta = toPublicLinkMeta(links[idx], now);

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   AUTH_CHANGE_EVENT,
   getOwnerSession,
+  verifyOwnerSessionWithServer,
 } from "../../../shared/vantagedAuth";
 import { hydrateOwnerPortalFromBackend } from "../../../shared/vantagedSyncBridge";
 
@@ -25,7 +26,7 @@ export function OwnerAuthGuard({ children }: { children: React.ReactNode }) {
     };
 
     const verify = async () => {
-      const session = getOwnerSession();
+      const session = await verifyOwnerSessionWithServer();
       if (!session) {
         setStatus("redirecting");
         router.replace("/login");

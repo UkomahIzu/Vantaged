@@ -4,9 +4,9 @@ import React, { useEffect, useState, useRef } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   AUTH_CHANGE_EVENT,
-  checkContractorAccountStatus,
   getContractorSession,
   signOutContractor,
+  verifyContractorSessionWithServer,
 } from "../../../shared/vantagedAuth";
 import { hydrateContractorPortalFromBackend } from "../../../shared/vantagedSyncBridge";
 
@@ -35,18 +35,16 @@ export function ContractorAuthGuard({ children }: { children: React.ReactNode })
     };
 
     const verify = async (forceHydrate = true) => {
-      const session = getContractorSession();
-      if (!session) {
-        setStatus("redirecting");
-        router.replace("/contractor/login");
-        return;
-      }
-
-      const accountStatus = await checkContractorAccountStatus();
+      const { session, status: accountStatus } = await verifyContractorSessionWithServer();
       if (accountStatus === "SUSPENDED") {
         signOutContractor();
         setStatus("redirecting");
         router.replace("/contractor/login?suspended=1");
+        return;
+      }
+      if (!session) {
+        setStatus("redirecting");
+        router.replace("/contractor/login");
         return;
       }
 

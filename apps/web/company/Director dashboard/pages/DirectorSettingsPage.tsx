@@ -409,16 +409,74 @@ export function DirectorSettingsPage() {
     return () => window.removeEventListener("focus", syncLegalRequests);
   }, [syncLegalRequests]);
 
+  // Hydrate saved contact details & notification preferences from Supabase Postgres
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/auth/contractor", {
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        const acct = json?.data;
+        if (!active || !acct) return;
+        setProfile((prev) => {
+          const next = {
+            ...prev,
+            ...(acct.companyName ? { companyName: acct.companyName } : {}),
+            ...(acct.rcNumber ? { rcNumber: acct.rcNumber } : {}),
+            ...(acct.phone ? { phone: acct.phone } : {}),
+            ...(acct.officeAddress ? { officeAddress: acct.officeAddress } : {}),
+            ...(acct.state ? { state: acct.state } : {}),
+            ...(acct.companyEmail ? { email: acct.companyEmail } : acct.email ? { email: acct.email } : {}),
+          };
+          writeLocalData("vantaged_director_company_profile", next);
+          return next;
+        });
+        if (acct.notificationPrefs && typeof acct.notificationPrefs === "object") {
+          setNotifs((prev) => {
+            const next = { ...prev, ...acct.notificationPrefs };
+            writeLocalData("vantaged_director_notif_prefs", next);
+            return next;
+          });
+        }
+      } catch {}
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3200);
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     writeLocalData("vantaged_director_company_profile", profile);
     setIsEditingContact(false);
-    showToast("Contact details saved.");
+    try {
+      const session = getContractorSession();
+      await fetch("/api/contractor-accounts", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          id: session?.userId,
+          email: session?.email || profile.email,
+          companyName: profile.companyName || session?.companyName,
+          phone: profile.phone,
+          officeAddress: profile.officeAddress,
+          companyEmail: profile.email,
+        }),
+      });
+      showToast("Contact details saved to Supabase.");
+    } catch {
+      showToast("Contact details saved locally (sync pending).");
+    }
   };
 
   const handleCancelContactEdit = () => {
@@ -617,12 +675,28 @@ export function DirectorSettingsPage() {
     showToast("Released 1 extra project slot.");
   };
 
-  const handleTogglePref = (key: keyof NotificationPrefsData) => {
+  const handleTogglePref = async (key: keyof NotificationPrefsData) => {
     const next = { ...notifs, [key]: !notifs[key] };
     setNotifs(next);
     writeLocalData("vantaged_director_notif_prefs", next);
     writeLocalData("vantaged_director_settings_notifs", next);
-    showToast("Preferences saved.");
+    try {
+      const session = getContractorSession();
+      await fetch("/api/contractor-accounts", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          id: session?.userId,
+          email: session?.email || profile.email,
+          companyName: profile.companyName || session?.companyName,
+          notificationPrefs: next,
+        }),
+      });
+      showToast("Preferences saved to Supabase.");
+    } catch {
+      showToast("Preferences saved.");
+    }
   };
 
   const activePlan =
@@ -1679,28 +1753,6 @@ export function DirectorSettingsPage() {
                 className="h-8 px-3.5 rounded-lg border border-[var(--vt-color-border-default,#E2E0EC)] bg-white font-bold text-[var(--vt-color-indigo-900,#261A66)] cursor-pointer"
               >
                 {theme === "dark" ? "Dark (Switch to Light)" : "Light (Switch to Dark)"}
-              </button>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
-              <div>
-                <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)]">
-                  Demo Data Mode
-                </p>
-                <p className="text-[11px] text-[var(--vt-color-neutral-500,#7C7894)]">
-                  Show sample projects, payments, and team members
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={toggleDemoMode}
-                className={`h-8 px-3.5 rounded-lg font-bold cursor-pointer ${
-                  isDemoMode
-                    ? "bg-[var(--vt-color-orange-500,#EF5F18)] text-white"
-                    : "border border-[var(--vt-color-border-default,#E2E0EC)] bg-white text-[var(--vt-color-indigo-900,#261A66)]"
-                }`}
-              >
-                {isDemoMode ? "Demo Mode: ON" : "Demo Mode: OFF"}
               </button>
             </div>
 

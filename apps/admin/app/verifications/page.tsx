@@ -1533,21 +1533,32 @@ export default function VerificationQueuePage() {
             </div>
 
             {/* Viewer Area */}
-            <div className="flex-1 p-6 sm:p-7 bg-[var(--vt-color-neutral-50,#F7F7FA)] flex flex-col items-center justify-center">
+            <div className="flex-1 p-6 sm:p-7 bg-[var(--vt-color-neutral-50,#F7F7FA)] flex flex-col items-center justify-center gap-3">
               {inspectingDoc.fileData ? (
-                inspectingDoc.fileType.startsWith("image/") ? (
-                  <img
-                    src={inspectingDoc.fileData}
-                    alt={inspectingDoc.title}
-                    className="max-w-full max-h-[48vh] object-contain rounded-lg shadow-sm border border-[var(--vt-color-border-default,#E2E0EC)]"
-                  />
-                ) : (
-                  <iframe
-                    src={inspectingDoc.fileData}
-                    title={inspectingDoc.title}
-                    className="w-full h-[48vh] rounded-lg border border-[var(--vt-color-border-default,#E2E0EC)] bg-white"
-                  />
-                )
+                <>
+                  {inspectingDoc.fileType.startsWith("image/") ? (
+                    <img
+                      src={inspectingDoc.fileData}
+                      alt={inspectingDoc.title}
+                      className="max-w-full max-h-[48vh] object-contain rounded-lg shadow-sm border border-[var(--vt-color-border-default,#E2E0EC)]"
+                    />
+                  ) : (
+                    <iframe
+                      src={inspectingDoc.fileData}
+                      title={inspectingDoc.title}
+                      className="w-full h-[48vh] rounded-lg border border-[var(--vt-color-border-default,#E2E0EC)] bg-white"
+                    />
+                  )}
+                  <a
+                    href={inspectingDoc.fileData}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white border border-[var(--vt-color-border-default,#E2E0EC)] hover:border-[var(--vt-color-orange-400,#F78241)] text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)] shadow-2xs transition-colors"
+                  >
+                    <span>Open Full Document in New Tab</span>
+                    <span>↗</span>
+                  </a>
+                </>
               ) : (
                 /* Simplified Document Review Card */
                 <div className="w-full bg-white rounded-xl border border-[var(--vt-color-border-default,#E2E0EC)] p-6 shadow-2xs text-center">

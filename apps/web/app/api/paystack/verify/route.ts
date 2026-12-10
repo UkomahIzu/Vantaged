@@ -1,82 +1,79 @@
 import { NextResponse } from "next/server";
+import { listPortalStoreByPrefix, writePortalStore } from "@vantaged/db";
 import { verifyPaystackTransaction } from "../../../../lib/paystack";
 import { readDbJson, writeDbJson } from "../../../../lib/localDb";
 import type { StoredPaymentRecord } from "../initialize/route";
 
 export const dynamic = "force-dynamic";
 
-function applyVerifiedPaymentEffect(payment: StoredPaymentRecord) {
+async function applyVerifiedPaymentEffect(payment: StoredPaymentRecord) {
   if (payment.applied) return;
   const meta = payment.metadata || {};
 
-  // 1. Company Plan / Extra Slots → persist directly to contractor-accounts.json (reflected on Admin!)
+  // 1. Company Plan / Extra Slots → persist directly to contractor_account:* in Postgres
   if (
     payment.purpose === "company_plan" ||
     payment.purpose === "company_extra_slots"
   ) {
-    const accounts = readDbJson<any[]>("contractor-accounts.json", []);
-    const idx = accounts.findIndex(
-      (a) =>
-        (meta.companyId && a.id === meta.companyId) ||
+    const rows = await listPortalStoreByPrefix<any>("contractor_account:");
+    const matched = rows.find(
+      ({ data: a }) =>
+        (meta.companyId && (a.id === meta.companyId || a.companyId === meta.companyId)) ||
         String(a.email || "").toLowerCase() === payment.email.toLowerCase()
     );
-    if (idx >= 0) {
-      const curr = accounts[idx];
-      if (payment.purpose === "company_plan") {
-        accounts[idx] = {
-          ...curr,
-          planId: meta.planId || curr.planId,
-          planName: meta.planName || curr.planName,
-          baseSlots:
-            typeof meta.baseSlots === "number" ? meta.baseSlots : curr.baseSlots,
-          updatedAt: new Date().toISOString(),
-        };
-      } else {
-        const added = Number(meta.slotsCount || 1);
-        accounts[idx] = {
-          ...curr,
-          extraSlots: (Number(curr.extraSlots) || 0) + added,
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      writeDbJson("contractor-accounts.json", accounts);
+    if (matched) {
+      const curr = matched.data;
+      const updated =
+        payment.purpose === "company_plan"
+          ? {
+              ...curr,
+              planId: meta.planId || curr.planId,
+              planName: meta.planName || curr.planName,
+              baseSlots:
+                typeof meta.baseSlots === "number" ? meta.baseSlots : curr.baseSlots,
+              updatedAt: new Date().toISOString(),
+            }
+          : {
+              ...curr,
+              extraSlots: (Number(curr.extraSlots) || 0) + Number(meta.slotsCount || 1),
+              updatedAt: new Date().toISOString(),
+            };
+      await writePortalStore(matched.key, updated);
     }
   }
 
-  // 2. Owner Plan / Extra Slots → persist directly to owner-accounts.json
+  // 2. Owner Plan / Extra Slots → persist directly to owner_profile:* in Postgres
   if (
     payment.purpose === "owner_plan" ||
     payment.purpose === "owner_extra_slots"
   ) {
-    const owners = readDbJson<any[]>("owner-accounts.json", []);
-    const idx = owners.findIndex(
-      (o) =>
+    const rows = await listPortalStoreByPrefix<any>("owner_profile:");
+    const matched = rows.find(
+      ({ data: o }) =>
         (meta.ownerId && o.id === meta.ownerId) ||
         String(o.email || "").toLowerCase() === payment.email.toLowerCase()
     );
-    if (idx >= 0) {
-      const curr = owners[idx];
-      if (payment.purpose === "owner_plan") {
-        owners[idx] = {
-          ...curr,
-          tierId: meta.tierId || curr.tierId,
-          updatedAt: new Date().toISOString(),
-        };
-      } else {
-        const added = Number(meta.slotsCount || 1);
-        owners[idx] = {
-          ...curr,
-          extraSlots: (Number(curr.extraSlots) || 0) + added,
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      writeDbJson("owner-accounts.json", owners);
+    if (matched) {
+      const curr = matched.data;
+      const updated =
+        payment.purpose === "owner_plan"
+          ? {
+              ...curr,
+              tierId: meta.tierId || curr.tierId,
+              updatedAt: new Date().toISOString(),
+            }
+          : {
+              ...curr,
+              extraSlots: (Number(curr.extraSlots) || 0) + Number(meta.slotsCount || 1),
+              updatedAt: new Date().toISOString(),
+            };
+      await writePortalStore(matched.key, updated);
     }
   }
 
-  // 3. Project Escrow Deposit → record in project-state.json + notify Company
+  // 3. Project Escrow Deposit → record in project-state + notify Company
   if (payment.purpose === "escrow_deposit" && meta.projectId) {
-    const state = readDbJson<Record<string, any>>("project-state.json", {});
+    const state = await readDbJson<Record<string, any>>("project-state.json", {});
     const escrowKey = `vantaged_escrow_ledger_${meta.projectId}`;
     const existingLedger: any[] = Array.isArray(state[escrowKey])
       ? state[escrowKey]
@@ -90,11 +87,10 @@ function applyVerifiedPaymentEffect(payment: StoredPaymentRecord) {
       status: "Locked in Escrow",
     };
     state[escrowKey] = [newEntry, ...existingLedger];
-    writeDbJson("project-state.json", state);
+    await writeDbJson("project-state.json", state);
 
-    // Push backend notification to company if linked
     if (meta.companyId) {
-      const notifs = readDbJson<any[]>("notifications.json", []);
+      const notifs = await readDbJson<any[]>("notifications.json", []);
       notifs.unshift({
         id: `comp-notif-${Date.now()}`,
         recipientType: "company",
@@ -108,7 +104,7 @@ function applyVerifiedPaymentEffect(payment: StoredPaymentRecord) {
         href: `/contractor/projects/${meta.projectId}/transactions`,
         createdAt: new Date().toISOString(),
       });
-      writeDbJson("notifications.json", notifs);
+      await writeDbJson("notifications.json", notifs);
     }
   }
 }
@@ -127,7 +123,7 @@ export async function GET(request: Request) {
     const verified = await verifyPaystackTransaction(reference);
     const isSuccess = verified.status === "success";
 
-    const payments = readDbJson<StoredPaymentRecord[]>("payments.json", []);
+    const payments = await readDbJson<StoredPaymentRecord[]>("payments.json", []);
     const idx = payments.findIndex((p) => p.reference === reference);
     let record: StoredPaymentRecord;
 
@@ -139,7 +135,7 @@ export async function GET(request: Request) {
         verifiedAt: new Date().toISOString(),
       };
       if (isSuccess && !record.applied) {
-        applyVerifiedPaymentEffect(record);
+        await applyVerifiedPaymentEffect(record);
         record.applied = true;
       }
       payments[idx] = record;
@@ -161,13 +157,13 @@ export async function GET(request: Request) {
         verifiedAt: new Date().toISOString(),
       };
       if (isSuccess) {
-        applyVerifiedPaymentEffect(record);
+        await applyVerifiedPaymentEffect(record);
         record.applied = true;
       }
       payments.unshift(record);
     }
 
-    writeDbJson("payments.json", payments);
+    await writeDbJson("payments.json", payments);
 
     return NextResponse.json({
       success: isSuccess,

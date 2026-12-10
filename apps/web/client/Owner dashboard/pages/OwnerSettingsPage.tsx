@@ -280,36 +280,26 @@ export function OwnerSettingsPage() {
     showToast(`Released 1 extra project slot. Total capacity: ${baseSlots + updatedExtra} projects.`);
   };
 
-  // Profile Form State
+  // Profile Form State (hydrated from Supabase Postgres /api/auth/owners)
   const [fullName, setFullName] = useState(currentUser.fullName);
   const [email, setEmail] = useState(currentUser.email);
-  const [phone, setPhone] = useState("+234 803 456 7890");
-  const [entityName, setEntityName] = useState("Robinson Prime Holdings Ltd");
+  const [phone, setPhone] = useState("");
+  const [entityName, setEntityName] = useState("");
   const [stateRegion, setStateRegion] = useState("Lagos State");
   const [currency, setCurrency] = useState("NGN");
-
-  // Sync with currentUser when loaded
-  useEffect(() => {
-    if (currentUser.fullName) {
-      setFullName(currentUser.fullName);
-    }
-    if (currentUser.email) {
-      setEmail(currentUser.email);
-    }
-  }, [currentUser]);
 
   // Security Form State
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [is2FAEnabled, setIs2FAEnabled] = useState(true);
+  const [is2FAEnabled, setIs2FAEnabled] = useState(false);
 
   // Escrow Banking State
-  const [bankName, setBankName] = useState("Guaranty Trust Bank (GTBank)");
-  const [accountNumber, setAccountNumber] = useState("0123456789");
-  const [accountName, setAccountName] = useState("Robinson Prime Holdings Ltd");
+  const [bankName, setBankName] = useState("");
+  const [accountNumber, setAccountNumber] = useState("");
+  const [accountName, setAccountName] = useState("");
   const [escrowPin, setEscrowPin] = useState("••••");
-  const [isBankVerified, setIsBankVerified] = useState(true);
+  const [isBankVerified, setIsBankVerified] = useState(false);
 
   // Notification Preferences State (PRD §7.18)
   const [notifyMilestonesPush, setNotifyMilestonesPush] = useState(true);
@@ -320,6 +310,49 @@ export function OwnerSettingsPage() {
   const [notifyDailyDigest, setNotifyDailyDigest] = useState(true);
   const [notifyQuietHours, setNotifyQuietHours] = useState(true);
 
+  // Hydrate live Owner profile & settings from Supabase Postgres
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/auth/owners", {
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        const acct = json?.data;
+        if (!active || !acct) return;
+        if (acct.fullName) setFullName(acct.fullName);
+        if (acct.email) setEmail(acct.email);
+        if (acct.phone !== undefined) setPhone(acct.phone || "");
+        if (acct.orgName !== undefined) setEntityName(acct.orgName || "");
+        if (acct.stateRegion) setStateRegion(acct.stateRegion);
+        if (acct.currency) setCurrency(acct.currency);
+        if (acct.bankName !== undefined) setBankName(acct.bankName || "");
+        if (acct.accountNumber !== undefined) {
+          setAccountNumber(acct.accountNumber || "");
+          setIsBankVerified(Boolean(acct.accountNumber));
+        }
+        if (acct.accountName !== undefined) setAccountName(acct.accountName || "");
+        if (typeof acct.is2FAEnabled === "boolean") setIs2FAEnabled(acct.is2FAEnabled);
+        if (acct.notificationPrefs && typeof acct.notificationPrefs === "object") {
+          const np = acct.notificationPrefs;
+          if (typeof np.notifyMilestonesPush === "boolean") setNotifyMilestonesPush(np.notifyMilestonesPush);
+          if (typeof np.notifyMilestonesEmail === "boolean") setNotifyMilestonesEmail(np.notifyMilestonesEmail);
+          if (typeof np.notifyEscrowPush === "boolean") setNotifyEscrowPush(np.notifyEscrowPush);
+          if (typeof np.notifyEscrowEmail === "boolean") setNotifyEscrowEmail(np.notifyEscrowEmail);
+          if (typeof np.notifyEscrowSms === "boolean") setNotifyEscrowSms(np.notifyEscrowSms);
+          if (typeof np.notifyDailyDigest === "boolean") setNotifyDailyDigest(np.notifyDailyDigest);
+          if (typeof np.notifyQuietHours === "boolean") setNotifyQuietHours(np.notifyQuietHours);
+        }
+      } catch {}
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const showToast = (message: string) => {
     setToastMessage(message);
     setTimeout(() => {
@@ -327,38 +360,124 @@ export function OwnerSettingsPage() {
     }, 3000);
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (typeof window !== "undefined") {
-      localStorage.setItem("vantaged_user_name", fullName);
-      localStorage.setItem("vantaged_fullName", fullName);
-      localStorage.setItem("vantaged_user_email", email);
-      localStorage.setItem("vantaged_email", email);
-      window.dispatchEvent(new Event("storage"));
+    try {
+      const res = await fetch("/api/auth/owners", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          fullName: fullName.trim(),
+          newEmail: email.trim().toLowerCase(),
+          phone: phone.trim(),
+          orgName: entityName.trim(),
+          stateRegion,
+          currency: currency === "USD" ? "USD" : "NGN",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        showToast(json?.error || "Failed to save profile to Supabase.");
+        return;
+      }
+      if (typeof window !== "undefined") {
+        localStorage.setItem("vantaged_user_name", fullName.trim());
+        localStorage.setItem("vantaged_fullName", fullName.trim());
+        localStorage.setItem("vantaged_user_email", email.trim().toLowerCase());
+        localStorage.setItem("vantaged_email", email.trim().toLowerCase());
+        localStorage.setItem("vantaged_user_phone", phone.trim());
+        window.dispatchEvent(new Event("storage"));
+      }
+      showToast("Profile details saved to Supabase.");
+    } catch {
+      showToast("Network error while saving profile.");
     }
-    showToast("Profile details updated successfully.");
   };
 
-  const handleSaveSecurity = (e: React.FormEvent) => {
+  const handleSaveSecurity = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPassword && newPassword !== confirmPassword) {
-      alert("New passwords do not match.");
+      showToast("New passwords do not match.");
       return;
     }
-    setCurrentPassword("");
-    setNewPassword("");
-    setConfirmPassword("");
-    showToast("Security and password settings saved.");
+    try {
+      const res = await fetch("/api/auth/owners", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          is2FAEnabled,
+          ...(newPassword ? { currentPassword, newPassword } : {}),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        showToast(json?.error || "Failed to update security settings.");
+        return;
+      }
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      showToast("Security and password settings saved to Supabase.");
+    } catch {
+      showToast("Network error while updating security.");
+    }
   };
 
-  const handleSaveEscrow = (e: React.FormEvent) => {
+  const handleSaveEscrow = async (e: React.FormEvent) => {
     e.preventDefault();
-    showToast("Escrow settlement bank account saved.");
+    try {
+      const res = await fetch("/api/auth/owners", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          bankName: bankName.trim(),
+          accountNumber: accountNumber.trim(),
+          accountName: accountName.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        showToast(json?.error || "Failed to save bank account.");
+        return;
+      }
+      setIsBankVerified(Boolean(accountNumber.trim()));
+      showToast("Escrow settlement bank account saved to Supabase.");
+    } catch {
+      showToast("Network error while saving bank account.");
+    }
   };
 
-  const handleSaveNotifications = (e: React.FormEvent) => {
+  const handleSaveNotifications = async (e: React.FormEvent) => {
     e.preventDefault();
-    showToast("Notification channel preferences updated.");
+    try {
+      const res = await fetch("/api/auth/owners", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          notificationPrefs: {
+            notifyMilestonesPush,
+            notifyMilestonesEmail,
+            notifyEscrowPush,
+            notifyEscrowEmail,
+            notifyEscrowSms,
+            notifyDailyDigest,
+            notifyQuietHours,
+          },
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        showToast(json?.error || "Failed to save notification preferences.");
+        return;
+      }
+      showToast("Notification channel preferences saved to Supabase.");
+    } catch {
+      showToast("Network error while saving preferences.");
+    }
   };
 
   return (

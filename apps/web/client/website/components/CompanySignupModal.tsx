@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { uploadFileToVantagedStorage } from "../../../shared/vantagedMedia";
 
 export interface CompanySignupModalProps {
   isOpen?: boolean;
@@ -204,34 +205,39 @@ export function CompanySignupModal({
     setErrorMsg(null);
   };
 
-  const handleFileUpload = (
+  const handleFileUpload = async (
     field: "cacDoc" | "tinDoc" | "directorIdDoc" | "corenDoc",
     file: File
   ) => {
-    if (file.size > 10 * 1024 * 1024) {
-      setErrorMsg("File size exceeds 10MB limit. Please upload a smaller document.");
+    if (file.size > 15 * 1024 * 1024) {
+      setErrorMsg("File size exceeds 15MB limit. Please upload a smaller document.");
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const formattedSize =
-        file.size > 1024 * 1024
-          ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
-          : `${Math.round(file.size / 1024)} KB`;
-
-      setFormData((prev) => ({
-        ...prev,
-        [field]: {
-          fileName: file.name,
-          fileSize: formattedSize,
-          fileType: file.type || "application/pdf",
-          fileData: reader.result as string,
-        },
-      }));
-    };
-    reader.readAsDataURL(file);
     setErrorMsg(null);
+    const formattedSize =
+      file.size > 1024 * 1024
+        ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+        : `${Math.round(file.size / 1024)} KB`;
+
+    const uploaded = await uploadFileToVantagedStorage(file, {
+      bucket: "verification",
+    });
+
+    if (!uploaded.ok) {
+      setErrorMsg(uploaded.error || "Failed to upload document. Please try again.");
+      return;
+    }
+
+    setFormData((prev) => ({
+      ...prev,
+      [field]: {
+        fileName: file.name,
+        fileSize: formattedSize,
+        fileType: file.type || "application/pdf",
+        fileData: uploaded.viewUrl,
+      },
+    }));
   };
 
   const handleRemoveDoc = (field: "cacDoc" | "tinDoc" | "directorIdDoc" | "corenDoc") => {

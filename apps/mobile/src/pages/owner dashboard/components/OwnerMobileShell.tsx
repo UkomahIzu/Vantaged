@@ -533,31 +533,6 @@ export function OwnerMobileShell({ activeNav, children }: OwnerMobileShellProps)
               />
             </View>
 
-            {/* Demo Data Switch */}
-            <View
-              style={[
-                styles.demoCard,
-                {
-                  backgroundColor: palette.surfaceSubtle,
-                  borderColor: palette.border,
-                },
-              ]}>
-              <View style={styles.demoTextCol}>
-                <Text style={[styles.demoTitle, fontStyle('bold'), { color: palette.textPrimary }]}>
-                  Demo Data
-                </Text>
-                <Text style={[styles.demoSub, fontStyle('regular'), { color: palette.textMuted }]}>
-                  {isDemoMode ? 'Mock projects' : 'Empty state (New user)'}
-                </Text>
-              </View>
-              <Switch
-                value={isDemoMode}
-                onValueChange={toggleDemoMode}
-                trackColor={{ false: '#CBC8DA', true: palette.brandOrange }}
-                thumbColor="#FFFFFF"
-              />
-            </View>
-
             {/* Owner Account Card */}
             <View
               style={[

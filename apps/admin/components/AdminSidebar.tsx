@@ -3,9 +3,8 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useAdminAuth, PRESET_ADMINS } from "../context/AdminAuthContext";
+import { useAdminAuth } from "../context/AdminAuthContext";
 import { useDemoMode } from "../hooks/useDemoMode";
-import { AdminRole } from "../types/admin";
 import {
   IconHome,
   IconVerification,
@@ -26,9 +25,8 @@ export function AdminSidebar({
   isMobile?: boolean;
 }) {
   const pathname = usePathname();
-  const { user, logout, switchRole } = useAdminAuth();
+  const { user, logout } = useAdminAuth();
   const { isDemoMode, toggleDemoMode } = useDemoMode();
-  const [roleSwitcherOpen, setRoleSwitcherOpen] = useState(false);
   const [counts, setCounts] = useState<{
     verifications: string;
     contractors: string;
@@ -69,14 +67,6 @@ export function AdminSidebar({
       })
       .catch(() => {});
 
-    if (!isDemoMode) {
-      setCounts((prev) => ({
-        ...prev,
-        disputes: undefined,
-      }));
-      return;
-    }
-
     fetch("/api/contractors")
       .then((r) => r.json())
       .then((d) => {
@@ -95,7 +85,7 @@ export function AdminSidebar({
         }
       })
       .catch(() => {});
-  }, [pathname, isDemoMode]);
+  }, [pathname]);
 
   const navigation = [
     {
@@ -138,6 +128,12 @@ export function AdminSidebar({
       name: "Platform Audit Trail",
       href: "/audit",
       icon: IconAudit,
+      badge: undefined,
+    },
+    {
+      name: "Settings & Access",
+      href: "/settings",
+      icon: IconShield,
       badge: undefined,
     },
   ];
@@ -234,84 +230,14 @@ export function AdminSidebar({
         </nav>
       </div>
 
-      {/* Bottom Stack: Demo Data Toggle + Admin Profile & Role Switcher */}
+      {/* Bottom Stack: Admin Profile */}
       <div className="flex flex-col gap-2.5 w-full">
-        {/* Demo Data / Empty State Mode Toggle (Just above User Account) */}
-        <div className="pt-2 border-t border-[var(--vt-color-neutral-100,#EFEEF5)] px-1">
-          <div className="p-2.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-2 shadow-2xs">
-            <div className="flex flex-col min-w-0">
-              <span className="text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)]">
-                Demo Data
-              </span>
-              <span className="text-[10px] text-[var(--vt-color-neutral-500,#7C7894)] truncate font-sans">
-                {isDemoMode ? "Mock platform data" : "Live state (Real data)"}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={toggleDemoMode}
-              role="switch"
-              aria-checked={isDemoMode}
-              title={isDemoMode ? "Switch to Empty State" : "Switch to Demo Data"}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                isDemoMode ? "bg-[var(--vt-color-orange-500,#EF5F18)]" : "bg-[var(--vt-color-neutral-300,#CBC8DA)]"
-              }`}
-            >
-              <span
-                className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                  isDemoMode ? "translate-x-4" : "translate-x-0"
-                }`}
-              />
-            </button>
-          </div>
-        </div>
 
-        {/* Base: Admin Profile & Role Switcher */}
+        {/* Base: Signed-In Admin Profile */}
         <div className="pt-2.5 border-t border-[var(--vt-color-neutral-100,#EFEEF5)] px-1 relative">
-        {/* Role Switcher Popover */}
-        {roleSwitcherOpen && (
-          <>
-            <div
-              className="fixed inset-0 z-30"
-              onClick={() => setRoleSwitcherOpen(false)}
-            />
-            <div className="absolute bottom-16 left-1 right-1 bg-white border border-[var(--vt-color-border-default,#E2E0EC)] rounded-xl shadow-[0_12px_36px_rgba(38,26,102,0.18)] p-1.5 z-40 animate-in fade-in slide-in-from-bottom-2 duration-150">
-              <div className="px-2.5 py-1 text-[10px] font-mono text-[var(--vt-color-neutral-400,#A3A0B8)] uppercase font-semibold">
-                Simulate Admin Role
-              </div>
-              {(Object.keys(PRESET_ADMINS) as AdminRole[]).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => {
-                    switchRole(r);
-                    setRoleSwitcherOpen(false);
-                  }}
-                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition-colors flex flex-col ${
-                    user?.role === r
-                      ? "bg-[var(--vt-color-orange-50,#FFF4EE)] text-[var(--vt-color-orange-700,#B33C08)] font-bold"
-                      : "text-[var(--vt-color-indigo-900,#261A66)] hover:bg-[var(--vt-color-neutral-50,#F7F7FA)]"
-                  }`}
-                >
-                  <span className="font-bold">{PRESET_ADMINS[r].name}</span>
-                  <span className="text-[10px] text-[var(--vt-color-neutral-500,#7C7894)] font-normal">
-                    {PRESET_ADMINS[r].roleTitle.split("·")[0]}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-
-        {/* Profile Card matching Owner Dashboard format */}
         {user && (
-          <div className="flex items-center justify-between gap-1 p-2 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] hover:border-[var(--vt-color-orange-300,#FBA674)] transition-colors">
-            <button
-              type="button"
-              onClick={() => setRoleSwitcherOpen(!roleSwitcherOpen)}
-              className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-              title="Click to switch role"
-            >
+          <div className="flex items-center justify-between gap-1 p-2 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] transition-colors">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1 text-left">
               <div className="w-8 h-8 rounded-full bg-[var(--vt-color-indigo-900,#261A66)] text-white font-black text-xs flex items-center justify-center shrink-0">
                 {user.avatar}
               </div>
@@ -323,7 +249,7 @@ export function AdminSidebar({
                   {user.securityLevel.split("·")[0].trim()}
                 </p>
               </div>
-            </button>
+            </div>
 
             <button
               type="button"

@@ -7,6 +7,8 @@
                     "typecheck":  "tsc --noEmit",
                     "db:generate":  "prisma generate",
                     "db:migrate":  "prisma migrate dev",
+                    "db:push":  "prisma db push",
+                    "db:rls":  "tsx src/enable-rls.ts",
                     "db:studio":  "prisma studio",
                     "db:test":  "tsx src/test-connection.ts"
                 },

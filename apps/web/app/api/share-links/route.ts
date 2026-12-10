@@ -88,7 +88,7 @@ export async function GET(request: Request) {
   const includeDemo = searchParams.get("includeDemo") === "true";
 
   const now = Date.now();
-  let links = readDbJson<StoredShareLink[]>(SHARE_LINKS_FILE, []);
+  let links = await readDbJson<StoredShareLink[]>(SHARE_LINKS_FILE, []);
 
   if (ownerId) {
     links = links.filter((l) => l.ownerId === ownerId);
@@ -182,8 +182,8 @@ export async function POST(request: Request) {
       createdAt: now.toISOString(),
     };
 
-    const existing = readDbJson<StoredShareLink[]>(SHARE_LINKS_FILE, []);
-    writeDbJson(SHARE_LINKS_FILE, [created, ...existing]);
+    const existing = await readDbJson<StoredShareLink[]>(SHARE_LINKS_FILE, []);
+    await writeDbJson(SHARE_LINKS_FILE, [created, ...existing]);
 
     return NextResponse.json({
       success: true,
@@ -209,7 +209,7 @@ export async function PATCH(request: Request) {
       );
     }
 
-    const links = readDbJson<StoredShareLink[]>(SHARE_LINKS_FILE, []);
+    const links = await readDbJson<StoredShareLink[]>(SHARE_LINKS_FILE, []);
     const idx = links.findIndex(
       (l) => (id && l.id === id) || (token && l.token === token)
     );
@@ -262,7 +262,7 @@ export async function PATCH(request: Request) {
     };
 
     links[idx] = updated;
-    writeDbJson(SHARE_LINKS_FILE, links);
+    await writeDbJson(SHARE_LINKS_FILE, links);
 
     return NextResponse.json({
       success: true,
@@ -289,9 +289,9 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const links = readDbJson<StoredShareLink[]>(SHARE_LINKS_FILE, []);
+    const links = await readDbJson<StoredShareLink[]>(SHARE_LINKS_FILE, []);
     const next = links.filter((l) => !(id && l.id === id) && !(token && l.token === token));
-    writeDbJson(SHARE_LINKS_FILE, next);
+    await writeDbJson(SHARE_LINKS_FILE, next);
     return NextResponse.json({ success: true });
   } catch (err) {
     console.error("[api/share-links] DELETE error:", err);

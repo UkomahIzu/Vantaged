@@ -29,7 +29,7 @@ export async function POST(request: Request) {
         event === "transfer.failed" ||
         event === "transfer.reversed")
     ) {
-      const payments = readDbJson<StoredPaymentRecord[]>("payments.json", []);
+      const payments = await readDbJson<StoredPaymentRecord[]>("payments.json", []);
       const idx = payments.findIndex((p) => p.reference === reference);
       if (idx >= 0) {
         const nextStatus: StoredPaymentRecord["status"] =
@@ -51,7 +51,7 @@ export async function POST(request: Request) {
             webhookMessage: data.reason || data.gateway_response || undefined,
           },
         };
-        writeDbJson("payments.json", payments);
+        await writeDbJson("payments.json", payments);
       }
     }
 

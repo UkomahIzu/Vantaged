@@ -26,7 +26,7 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const ownerId = searchParams.get("ownerId");
   const companyId = searchParams.get("companyId");
-  let threads = readDbJson<any[]>(FILE, []);
+  let threads = await readDbJson<any[]>(FILE, []);
 
   if (ownerId) {
     threads = threads.filter((t) => !t.ownerId || t.ownerId === ownerId);
@@ -41,7 +41,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const threads = readDbJson<any[]>(FILE, []);
+    const threads = await readDbJson<any[]>(FILE, []);
 
     if (body.action === "append_message") {
       const {
@@ -104,7 +104,7 @@ export async function POST(request: Request) {
           messages: [newMsg],
         };
         threads.unshift(created);
-        writeDbJson(FILE, threads);
+        await writeDbJson(FILE, threads);
         return NextResponse.json({ success: true, data: created });
       }
 
@@ -129,7 +129,7 @@ export async function POST(request: Request) {
         contractorUnreadCount: sender === "owner" ? (t.contractorUnreadCount || 0) + 1 : 0,
         messages: nextMessages,
       };
-      writeDbJson(FILE, threads);
+      await writeDbJson(FILE, threads);
       return NextResponse.json({ success: true, data: threads[idx] });
     }
 
@@ -150,12 +150,12 @@ export async function POST(request: Request) {
         ownerUnreadCount: existing.ownerUnreadCount ?? body.ownerUnreadCount ?? 0,
         contractorUnreadCount: existing.contractorUnreadCount ?? body.contractorUnreadCount ?? 0,
       };
-      writeDbJson(FILE, threads);
+      await writeDbJson(FILE, threads);
       return NextResponse.json({ success: true, data: threads[idx] });
     }
 
     threads.unshift(body);
-    writeDbJson(FILE, threads);
+    await writeDbJson(FILE, threads);
     return NextResponse.json({ success: true, data: body });
   } catch (err) {
     console.error("[api/conversations] POST error:", err);
@@ -166,7 +166,7 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     const { conversationId, viewer } = await request.json();
-    const threads = readDbJson<any[]>(FILE, []);
+    const threads = await readDbJson<any[]>(FILE, []);
     const idx = threads.findIndex((t) => t.id === conversationId);
     if (idx === -1) {
       return NextResponse.json({ success: false, error: "Conversation not found." }, { status: 404 });
@@ -183,7 +183,7 @@ export async function PATCH(request: Request) {
       viewer === "owner"
         ? { ...current, ownerUnreadCount: 0 }
         : { ...current, contractorUnreadCount: 0 };
-    writeDbJson(FILE, threads);
+    await writeDbJson(FILE, threads);
     return NextResponse.json({ success: true, data: threads[idx] });
   } catch (err) {
     console.error("[api/conversations] PATCH error:", err);

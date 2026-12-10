@@ -6,6 +6,7 @@ import Link from "next/link";
 import { DirectorHeaderBar } from "../../components/DirectorHeaderBar";
 import { useScrollRestoration } from "../../../../client/Owner dashboard/hooks/useScrollRestoration";
 import { VantagedSelect } from "../../../../client/Owner dashboard/components/VantagedSelect";
+import { uploadFileToVantagedStorage } from "../../../../shared/vantagedMedia";
 import { useContractorUser } from "../../hooks/useContractorUser";
 import { ContractorProjectSidebarNav } from "./ContractorProjectSidebarNav";
 import { ContractorProjectBreadcrumb } from "./ContractorProjectBreadcrumb";
@@ -166,25 +167,24 @@ export function ContractorProjectStageDetailPage({
     );
   };
 
-  const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setProofFileName(file.name);
     if (!proofTitle.trim()) {
       setProofTitle(file.name.replace(/\.[^/.]+$/, ""));
     }
-    // Store data URL for images, videos, and PDFs (capped at 4MB for localStorage safety)
-    if (file.size <= 4 * 1024 * 1024) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === "string") {
-          setProofPreviewUrl(reader.result);
-        }
-      };
-      reader.readAsDataURL(file);
+    const uploaded = await uploadFileToVantagedStorage(file, {
+      bucket: "proof",
+      projectId,
+      stageId,
+    });
+    if (uploaded.ok) {
+      setProofPreviewUrl(uploaded.viewUrl);
+      showToast("Proof media uploaded securely to Vantaged Storage.");
     } else {
       setProofPreviewUrl(undefined);
-      showToast("File is over 4 MB — saved file metadata without inline preview.");
+      showToast(uploaded.error || "Could not upload media file.");
     }
   };
 

@@ -644,9 +644,8 @@ export function OwnerMobileProvider({ children }: { children: React.ReactNode })
       if (savedTheme === 'light' || savedTheme === 'dark') {
         setThemeOverride(savedTheme);
       }
-      if (savedDemo === 'true') {
-        setIsDemoModeState(true);
-      }
+      // Demo mode permanently disabled — always run on live Supabase data
+      setIsDemoModeState(false);
       if (savedSession?.userId && savedSession?.email) {
         setSession(savedSession);
         setUser(sessionToUser(savedSession));
@@ -1053,17 +1052,14 @@ export function OwnerMobileProvider({ children }: { children: React.ReactNode })
     []
   );
 
-  const setDemoMode = useCallback((val: boolean) => {
-    setIsDemoModeState(val);
-    setStoredItem(KEY_DEMO_MODE, val ? 'true' : 'false').catch(() => {});
+  const setDemoMode = useCallback((_val: boolean) => {
+    setIsDemoModeState(false);
+    setStoredItem(KEY_DEMO_MODE, 'false').catch(() => {});
   }, []);
 
   const toggleDemoMode = useCallback(() => {
-    setIsDemoModeState((prev) => {
-      const next = !prev;
-      setStoredItem(KEY_DEMO_MODE, next ? 'true' : 'false').catch(() => {});
-      return next;
-    });
+    setIsDemoModeState(false);
+    setStoredItem(KEY_DEMO_MODE, 'false').catch(() => {});
   }, []);
 
   const toggleTheme = useCallback(() => {

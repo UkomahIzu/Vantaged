@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { DirectorHeaderBar } from "../../components/DirectorHeaderBar";
 import { useScrollRestoration } from "../../../../client/Owner dashboard/hooks/useScrollRestoration";
 import { VantagedSelect } from "../../../../client/Owner dashboard/components/VantagedSelect";
+import { uploadFileToVantagedStorage } from "../../../../shared/vantagedMedia";
 import { useContractorUser } from "../../hooks/useContractorUser";
 import { ContractorProjectSidebarNav } from "./ContractorProjectSidebarNav";
 import { ContractorProjectBreadcrumb } from "./ContractorProjectBreadcrumb";
@@ -155,23 +156,23 @@ export function ContractorProjectDisputesPage({ projectId }: ContractorProjectDi
     showToast("Fix plan submitted to owner and 48h timer stopped.");
   };
 
-  const handleEvidenceFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleEvidenceFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setEvidenceFileName(file.name);
     if (!evidenceTitle.trim()) {
       setEvidenceTitle(file.name.replace(/\.[^/.]+$/, ""));
     }
-    if (file.type.startsWith("image/")) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === "string") {
-          setEvidencePreviewUrl(reader.result);
-        }
-      };
-      reader.readAsDataURL(file);
+    const uploaded = await uploadFileToVantagedStorage(file, {
+      bucket: "evidence",
+      projectId,
+    });
+    if (uploaded.ok) {
+      setEvidencePreviewUrl(uploaded.viewUrl);
+      showToast("Evidence uploaded securely to Vantaged Storage.");
     } else {
       setEvidencePreviewUrl(undefined);
+      showToast(uploaded.error || "Could not upload evidence file.");
     }
   };
 

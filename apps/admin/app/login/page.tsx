@@ -1,32 +1,20 @@
 "use client";
 
 import React, { useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useAdminAuth, PRESET_ADMINS } from "../../context/AdminAuthContext";
-import { AdminRole } from "../../types/admin";
+import { useAdminAuth } from "../../context/AdminAuthContext";
 import { IconShield, IconExternalLink } from "../../components/AdminIcons";
 import { ThemeToggle } from "../../components/ThemeToggle";
 
 export default function AdminLoginPage() {
   const router = useRouter();
-  const { login, quickLoginAs } = useAdminAuth();
+  const { login } = useAdminAuth();
 
-  const [selectedRole, setSelectedRole] = useState<AdminRole>("SUPER_ADMIN");
-  const [email, setEmail] = useState<string>(PRESET_ADMINS.SUPER_ADMIN.email);
-  const [password, setPassword] = useState<string>("VantagedAdmin2026!");
-  const [otpCode, setOtpCode] = useState<string>("749 201");
+  const [email, setEmail] = useState<string>("");
+  const [password, setPassword] = useState<string>("");
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-
-  const handleRoleSelect = (role: AdminRole) => {
-    setSelectedRole(role);
-    setEmail(PRESET_ADMINS[role].email);
-    setPassword("VantagedAdmin2026!");
-    setOtpCode("749 201");
-    setError(null);
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -34,8 +22,12 @@ export default function AdminLoginPage() {
     setIsSubmitting(true);
 
     try {
-      await login(email, password);
-      router.push("/");
+      const res = await login(email, password);
+      if (!res.success) {
+        setError(res.error || "Invalid admin email or password.");
+        return;
+      }
+      router.replace("/");
     } catch {
       setError("Authentication failed. Please verify your admin credentials.");
     } finally {
@@ -43,17 +35,12 @@ export default function AdminLoginPage() {
     }
   };
 
-  const handleDevQuickLaunch = (role: AdminRole) => {
-    quickLoginAs(role);
-    router.push("/");
-  };
-
   return (
     <div
       style={{ fontFamily: "'Outfit', var(--vt-font-sans), sans-serif" }}
       className="min-h-screen flex flex-col justify-between bg-[var(--vt-color-background-subtle,#F7F7FA)] text-[var(--vt-color-text-default,#261A66)] px-4 py-8 relative overflow-hidden select-none font-sans"
     >
-      {/* Decorative background vector waves matching the Owner Dashboard */}
+      {/* Decorative background vector waves */}
       <div className="absolute inset-0 pointer-events-none opacity-40 z-0 overflow-hidden">
         <svg className="w-full h-full" viewBox="0 0 1440 900" fill="none" preserveAspectRatio="none">
           <path
@@ -99,52 +86,21 @@ export default function AdminLoginPage() {
         </div>
       </div>
 
-      {/* Main Authentication Terminal Card */}
+      {/* Main Authentication Card */}
       <div className="w-full max-w-md mx-auto my-auto z-10">
         <div className="rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] bg-white p-7 sm:p-8 shadow-[0_16px_40px_rgba(38,26,102,0.08)]">
-          {/* Card Header */}
           <div className="mb-6 text-center">
             <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--vt-color-orange-50,#FFF4EE)] border border-[var(--vt-color-orange-200,#FDCAA9)] text-[var(--vt-color-orange-600,#D84C0B)]">
               <IconShield className="w-6 h-6" />
             </div>
-            <h1 className="text-xl font-extrabold tracking-tight text-[var(--vt-color-indigo-900,#261A66)]">Operations Console Login</h1>
+            <h1 className="text-xl font-extrabold tracking-tight text-[var(--vt-color-indigo-900,#261A66)]">
+              Operations Console Login
+            </h1>
             <p className="mt-1 text-xs text-[var(--vt-color-neutral-500,#7C7894)]">
-              Authorized Vantaged personnel only. All access and audits are recorded.
+              Authorized Vantaged personnel only. Sessions are authenticated via Supabase Auth.
             </p>
           </div>
 
-          {/* Quick Role Preset Selector */}
-          <div className="mb-5">
-            <label className="block text-[11px] font-mono uppercase tracking-wider text-[var(--vt-color-neutral-500,#7C7894)] font-bold mb-2">
-              Select Admin Role Preset
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {(Object.keys(PRESET_ADMINS) as AdminRole[]).map((r) => {
-                const isSelected = selectedRole === r;
-                return (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => handleRoleSelect(r)}
-                    className={`flex flex-col text-left px-3 py-2 rounded-lg border text-xs transition-all cursor-pointer ${
-                      isSelected
-                        ? "border-[var(--vt-color-orange-400,#F78241)] bg-[var(--vt-color-orange-50,#FFF4EE)] shadow-2xs ring-1 ring-[var(--vt-color-orange-500,#EF5F18)]"
-                        : "border-[var(--vt-color-border-default,#E2E0EC)] bg-[var(--vt-color-neutral-50,#F7F7FA)] hover:bg-white"
-                    }`}
-                  >
-                    <span className={`font-bold truncate text-[11px] ${isSelected ? "text-[var(--vt-color-orange-700,#B33C08)]" : "text-[var(--vt-color-indigo-900,#261A66)]"}`}>
-                      {r.replace("_", " ")}
-                    </span>
-                    <span className={`text-[10px] truncate ${isSelected ? "text-[var(--vt-color-orange-600,#D84C0B)]" : "text-[var(--vt-color-neutral-500,#7C7894)]"}`}>
-                      {PRESET_ADMINS[r].name.split(" ")[0]} ({PRESET_ADMINS[r].securityLevel.split("·")[0].trim()})
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Form */}
           <form onSubmit={handleSubmit} className="space-y-4">
             {error && (
               <div className="rounded-md border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700 font-medium">
@@ -152,7 +108,6 @@ export default function AdminLoginPage() {
               </div>
             )}
 
-            {/* Email Input */}
             <div>
               <label className="block text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)] mb-1">
                 Admin Email Address
@@ -160,13 +115,14 @@ export default function AdminLoginPage() {
               <input
                 type="email"
                 required
+                autoComplete="email"
+                placeholder="admin@vantaged.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="w-full h-9 px-3 rounded-md border border-[var(--vt-color-border-default,#E2E0EC)] bg-[var(--vt-color-neutral-50,#F7F7FA)] text-xs text-[var(--vt-color-text-default,#261A66)] focus:border-[var(--vt-color-orange-500,#EF5F18)] focus:bg-white outline-none transition-all shadow-2xs"
               />
             </div>
 
-            {/* Password Input */}
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="block text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)]">
@@ -175,7 +131,7 @@ export default function AdminLoginPage() {
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="text-[11px] font-semibold text-[var(--vt-color-orange-600,#D84C0B)] hover:underline"
+                  className="text-[11px] font-semibold text-[var(--vt-color-orange-600,#D84C0B)] hover:underline cursor-pointer"
                 >
                   {showPassword ? "Hide" : "Show"}
                 </button>
@@ -183,30 +139,14 @@ export default function AdminLoginPage() {
               <input
                 type={showPassword ? "text" : "password"}
                 required
+                autoComplete="current-password"
+                placeholder="Enter your password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full h-9 px-3 rounded-md border border-[var(--vt-color-border-default,#E2E0EC)] bg-[var(--vt-color-neutral-50,#F7F7FA)] text-xs text-[var(--vt-color-text-default,#261A66)] font-mono focus:border-[var(--vt-color-orange-500,#EF5F18)] focus:bg-white outline-none transition-all shadow-2xs"
               />
             </div>
 
-            {/* 2FA Token */}
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="block text-xs font-bold text-[var(--vt-color-indigo-900,#261A66)]">
-                  Hardware / OTP Token
-                </label>
-                <span className="text-[10px] font-bold text-[var(--vt-color-green-700,#1F6B3E)]">Pre-Verified</span>
-              </div>
-              <input
-                type="text"
-                required
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value)}
-                className="w-full h-9 px-3 rounded-md border border-[var(--vt-color-border-default,#E2E0EC)] bg-[var(--vt-color-neutral-50,#F7F7FA)] text-xs font-mono font-bold tracking-widest text-[var(--vt-color-orange-600,#D84C0B)] focus:border-[var(--vt-color-orange-500,#EF5F18)] focus:bg-white outline-none transition-all shadow-2xs"
-              />
-            </div>
-
-            {/* Submit Button */}
             <button
               type="submit"
               disabled={isSubmitting}
@@ -220,32 +160,11 @@ export default function AdminLoginPage() {
               ) : (
                 <>
                   <IconShield className="w-4 h-4" />
-                  <span>Authenticate & Enter Console</span>
+                  <span>Authenticate &amp; Enter Console</span>
                 </>
               )}
             </button>
           </form>
-
-          {/* Quick Direct Access Buttons */}
-          <div className="mt-5 pt-4 border-t border-[var(--vt-color-neutral-100,#EFEEF5)] text-center">
-            <span className="text-[11px] text-[var(--vt-color-neutral-400,#A3A0B8)] font-semibold">One-Click Developer Bypass:</span>
-            <div className="mt-2 flex flex-wrap justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleDevQuickLaunch("SUPER_ADMIN")}
-                className="h-8 px-3 rounded-md border border-[var(--vt-color-border-default,#E2E0EC)] bg-[var(--vt-color-neutral-50,#F7F7FA)] hover:bg-white text-[11px] font-bold text-[var(--vt-color-indigo-900,#261A66)] transition-all shadow-2xs cursor-pointer"
-              >
-                Enter as Super Admin
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDevQuickLaunch("COMPLIANCE_OFFICER")}
-                className="h-8 px-3 rounded-md border border-[var(--vt-color-border-default,#E2E0EC)] bg-[var(--vt-color-neutral-50,#F7F7FA)] hover:bg-white text-[11px] font-bold text-[var(--vt-color-indigo-900,#261A66)] transition-all shadow-2xs cursor-pointer"
-              >
-                Enter as Compliance Officer
-              </button>
-            </div>
-          </div>
         </div>
       </div>
 

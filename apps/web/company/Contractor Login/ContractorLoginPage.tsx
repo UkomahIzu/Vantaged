@@ -52,7 +52,7 @@ export function ContractorLoginPage() {
 
     setIsSubmitting(false);
     setIsLoggedIn(true);
-    router.push("/contractor/dashboard");
+    window.location.assign("/contractor/dashboard");
   };
 
   return (

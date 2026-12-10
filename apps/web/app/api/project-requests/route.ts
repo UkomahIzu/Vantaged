@@ -19,7 +19,7 @@ export async function GET(request: Request) {
   const companyId = searchParams.get("companyId");
   const companyName = searchParams.get("companyName")?.trim().toLowerCase();
 
-  let items = readDbJson<any[]>(FILE, []);
+  let items = await readDbJson<any[]>(FILE, []);
   if (id) {
     items = items.filter((r) => r.id === id || r.planId === id);
   }
@@ -68,7 +68,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const items = readDbJson<any[]>(FILE, []);
+    const items = await readDbJson<any[]>(FILE, []);
     const record = {
       ...body,
       id: body.id || `REQ-${Date.now().toString().slice(-6)}`,
@@ -92,7 +92,7 @@ export async function POST(request: Request) {
         negotiationMessages: record.negotiationMessages || [],
       });
     }
-    writeDbJson(FILE, items);
+    await writeDbJson(FILE, items);
     return NextResponse.json({ success: true, data: idx >= 0 ? items[idx] : items[0] });
   } catch (err) {
     console.error("[api/project-requests] POST error:", err);
@@ -107,7 +107,7 @@ export async function PATCH(request: Request) {
     if (!id && !planId) {
       return NextResponse.json({ success: false, error: "Request id or planId required." }, { status: 400 });
     }
-    const items = readDbJson<any[]>(FILE, []);
+    const items = await readDbJson<any[]>(FILE, []);
     let idx = items.findIndex(
       (i) =>
         (id && (i.id === id || i.planId === id)) ||
@@ -156,7 +156,7 @@ export async function PATCH(request: Request) {
       }
     }
 
-    writeDbJson(FILE, items);
+    await writeDbJson(FILE, items);
     return NextResponse.json({ success: true, data: items[idx] });
   } catch (err) {
     console.error("[api/project-requests] PATCH error:", err);

@@ -76,7 +76,7 @@ export async function POST(request: Request) {
       },
     });
 
-    const payments = readDbJson<StoredPaymentRecord[]>("payments.json", []);
+    const payments = await readDbJson<StoredPaymentRecord[]>("payments.json", []);
     const record: StoredPaymentRecord = {
       id: `pay-${Date.now()}`,
       reference: initData.reference,
@@ -93,7 +93,7 @@ export async function POST(request: Request) {
       applied: false,
       createdAt: new Date().toISOString(),
     };
-    writeDbJson("payments.json", [record, ...payments]);
+    await writeDbJson("payments.json", [record, ...payments]);
 
     return NextResponse.json({
       success: true,

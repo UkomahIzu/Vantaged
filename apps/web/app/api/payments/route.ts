@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   const ownerId = searchParams.get("ownerId")?.trim();
   const projectId = searchParams.get("projectId")?.trim();
 
-  let payments = readDbJson<StoredPaymentRecord[]>(FILE, []);
+  let payments = await readDbJson<StoredPaymentRecord[]>(FILE, []);
   if (email || ownerId) {
     payments = payments.filter((p) => {
       const pEmail = String(p.email || "").trim().toLowerCase();
@@ -56,7 +56,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const payments = readDbJson<StoredPaymentRecord[]>(FILE, []);
+    const payments = await readDbJson<StoredPaymentRecord[]>(FILE, []);
     const ref =
       reference || `DEP-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
 
@@ -74,7 +74,7 @@ export async function POST(request: Request) {
       verifiedAt: new Date().toISOString(),
     };
 
-    writeDbJson(FILE, [record, ...payments]);
+    await writeDbJson(FILE, [record, ...payments]);
     return NextResponse.json({ success: true, data: record });
   } catch (err) {
     console.error("[api/payments] POST error:", err);

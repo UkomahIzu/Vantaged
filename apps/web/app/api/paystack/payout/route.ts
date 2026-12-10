@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { listPortalStoreByPrefix, writePortalStore } from "@vantaged/db";
 import {
   createTransferRecipient,
   initiateStageTransfer,
@@ -37,8 +38,8 @@ export async function POST(request: Request) {
       );
     }
 
-    // 1. Resolve project contract value & company identity from projects.json when available
-    const projects = readDbJson<any[]>("projects.json", []);
+    // 1. Resolve project contract value & company identity from Postgres when available
+    const projects = await readDbJson<any[]>("projects.json", []);
     const matchedProject = projectId
       ? projects.find(
           (p) =>
@@ -61,15 +62,17 @@ export async function POST(request: Request) {
     const split = calculateEscrowSplit(Number(amountNaira), resolvedContractValue);
 
     // 3. Look up company's verified corporate bank NUBAN & cached Paystack recipient code
-    const accounts = readDbJson<ProvisionedContractorAccount[]>("contractor-accounts.json", []);
-    const accountIdx = accounts.findIndex(
-      (a) =>
-        (resolvedCompanyId && a.id === resolvedCompanyId) ||
+    const accountRows = await listPortalStoreByPrefix<ProvisionedContractorAccount>(
+      "contractor_account:"
+    );
+    const matchedRow = accountRows.find(
+      ({ data: a }) =>
+        (resolvedCompanyId && (a.id === resolvedCompanyId || a.companyId === resolvedCompanyId)) ||
         (companyEmail && a.email.trim().toLowerCase() === String(companyEmail).trim().toLowerCase()) ||
         (resolvedCompanyName &&
           a.companyName.trim().toLowerCase() === String(resolvedCompanyName).trim().toLowerCase())
     );
-    const matchedAccount = accountIdx >= 0 ? accounts[accountIdx] : null;
+    const matchedAccount = matchedRow?.data || null;
     const savedBank = matchedAccount?.bankAccount;
 
     const finalAccountName = reqAccountName || savedBank?.accountName;
@@ -95,17 +98,16 @@ export async function POST(request: Request) {
           });
           recipientCode = recipient.recipient_code;
 
-          // Cache recipient_code back onto contractor-accounts.json
-          if (accountIdx >= 0 && accounts[accountIdx].bankAccount) {
-            accounts[accountIdx] = {
-              ...accounts[accountIdx],
+          // Cache recipient_code back onto contractor_account:* in Postgres
+          if (matchedRow && matchedRow.data.bankAccount) {
+            await writePortalStore(matchedRow.key, {
+              ...matchedRow.data,
               bankAccount: {
-                ...accounts[accountIdx].bankAccount!,
+                ...matchedRow.data.bankAccount,
                 paystackRecipientCode: recipientCode,
               },
               updatedAt: new Date().toISOString(),
-            };
-            writeDbJson("contractor-accounts.json", accounts);
+            });
           }
         }
 
@@ -138,7 +140,7 @@ export async function POST(request: Request) {
       ? `•••• ${String(finalAccountNumber).slice(-4)}`
       : null;
 
-    const payments = readDbJson<StoredPaymentRecord[]>("payments.json", []);
+    const payments = await readDbJson<StoredPaymentRecord[]>("payments.json", []);
     const record: StoredPaymentRecord = {
       id: `payout-${Date.now()}`,
       reference,
@@ -169,7 +171,7 @@ export async function POST(request: Request) {
       createdAt: new Date().toISOString(),
       verifiedAt: new Date().toISOString(),
     };
-    writeDbJson("payments.json", [record, ...payments]);
+    await writeDbJson("payments.json", [record, ...payments]);
 
     return NextResponse.json({
       success: true,

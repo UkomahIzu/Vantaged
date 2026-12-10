@@ -13,7 +13,7 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const key = searchParams.get("key");
   const prefix = searchParams.get("prefix");
-  const store = readDbJson<Record<string, any>>(FILE, {});
+  const store = await readDbJson<Record<string, any>>(FILE, {});
 
   if (key) {
     return NextResponse.json({ success: true, data: store[key] ?? null });
@@ -32,7 +32,7 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   try {
     const body = await request.json();
-    const store = readDbJson<Record<string, any>>(FILE, {});
+    const store = await readDbJson<Record<string, any>>(FILE, {});
 
     if (body?.entries && typeof body.entries === "object") {
       Object.assign(store, body.entries);
@@ -45,7 +45,7 @@ export async function PUT(request: Request) {
       );
     }
 
-    writeDbJson(FILE, store);
+    await writeDbJson(FILE, store);
     return NextResponse.json({ success: true });
   } catch (err) {
     console.error("[api/project-state] PUT error:", err);
