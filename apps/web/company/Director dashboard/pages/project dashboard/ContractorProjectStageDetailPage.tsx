@@ -65,19 +65,68 @@ export function ContractorProjectStageDetailPage({
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState(false);
   const [confirmReadyCheck, setConfirmReadyCheck] = useState(false);
 
+  const normalizeCompanyStages = (list: ContractorProjectStage[]): ContractorProjectStage[] =>
+    list.map((s) => {
+      const norm = String(s.status || "").trim().toLowerCase();
+      if (norm === "changes requested" || norm === "revision requested" || norm === "fix requested") {
+        return { ...s, status: "Fix Requested" as const };
+      }
+      return s;
+    });
+
   useEffect(() => {
+    let active = true;
     setMounted(true);
-    const sync = () => {
-      setStages(loadProjectKey(projectId, "stages", project.stages));
+    const syncLocal = () => {
+      setStages(normalizeCompanyStages(loadProjectKey(projectId, "stages", project.stages)));
     };
-    sync();
-    window.addEventListener(CONTRACTOR_STORAGE_EVENT, sync);
-    window.addEventListener(SHARED_SYNC_EVENT, sync);
-    window.addEventListener("storage", sync);
+    const syncRemote = async () => {
+      try {
+        const res = await fetch(
+          `/api/project-state?key=${encodeURIComponent(`vantaged_cproj_stages_${projectId}`)}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok || !active) return;
+        const json = await res.json();
+        const serverStages = json?.data;
+        if (Array.isArray(serverStages) && serverStages.length > 0 && active) {
+          const normalized = normalizeCompanyStages(serverStages);
+          try {
+            window.localStorage.setItem(
+              `vantaged_cproj_stages_${projectId}`,
+              JSON.stringify(normalized)
+            );
+          } catch {
+            // ignore quota errors
+          }
+          setStages(normalized);
+        }
+      } catch {
+        // non-blocking
+      }
+    };
+
+    syncLocal();
+    void syncRemote();
+
+    const onFocus = () => {
+      void syncRemote();
+    };
+    const poll = window.setInterval(() => {
+      if (document.visibilityState === "visible") void syncRemote();
+    }, 10000);
+
+    window.addEventListener(CONTRACTOR_STORAGE_EVENT, syncLocal);
+    window.addEventListener(SHARED_SYNC_EVENT, syncLocal);
+    window.addEventListener("storage", syncLocal);
+    window.addEventListener("focus", onFocus);
     return () => {
-      window.removeEventListener(CONTRACTOR_STORAGE_EVENT, sync);
-      window.removeEventListener(SHARED_SYNC_EVENT, sync);
-      window.removeEventListener("storage", sync);
+      active = false;
+      window.clearInterval(poll);
+      window.removeEventListener(CONTRACTOR_STORAGE_EVENT, syncLocal);
+      window.removeEventListener(SHARED_SYNC_EVENT, syncLocal);
+      window.removeEventListener("storage", syncLocal);
+      window.removeEventListener("focus", onFocus);
     };
   }, [projectId, project.stages]);
 
@@ -323,15 +372,24 @@ export function ContractorProjectStageDetailPage({
           </div>
         )}
 
-        {/* Flagged Fix-List Alert */}
-        {flaggedItems.length > 0 && (
+        {/* Flagged Fix-List / Revision Requested Alert */}
+        {(flaggedItems.length > 0 || stage.status === "Fix Requested") && (
           <div className="p-4 rounded-2xl bg-[var(--vt-color-orange-50,#FFF4EE)] border border-[var(--vt-color-orange-200,#FDCAA9)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <p className="text-xs font-extrabold text-[var(--vt-color-orange-800,#8F320D)]">
-                Owner Requested Fixes on {flaggedItems.length} Checklist Item{flaggedItems.length > 1 ? "s" : ""}
+                {flaggedItems.length > 0
+                  ? `Client Requested Fixes on ${flaggedItems.length} Checklist Item${flaggedItems.length > 1 ? "s" : ""}`
+                  : "Revision Requested by Client / Representative"}
               </p>
               <p className="text-xs text-[var(--vt-color-neutral-600,#5E5A7D)] mt-0.5">
-                Upload fresh proof and check off the flagged items below, then resubmit this stage for review.
+                {(() => {
+                  const latestClientComment = [...(stage.comments || [])]
+                    .reverse()
+                    .find((c) => !c.isCompany);
+                  return latestClientComment
+                    ? `${latestClientComment.authorName}: "${latestClientComment.text}" — Upload updated proof and click Resubmit for Review when ready.`
+                    : "Upload updated proof and address the revision feedback below, then click Resubmit for Review.";
+                })()}
               </p>
             </div>
             <button

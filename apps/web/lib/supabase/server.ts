@@ -2,12 +2,12 @@ import { createServerClient } from "@supabase/ssr";
 import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 
-export type WebPortalKind = "owner" | "contractor";
+export type WebPortalKind = "owner" | "contractor" | "rep";
 
 export function getPortalCookieName(portal: WebPortalKind): string {
-  return portal === "contractor"
-    ? "sb-vantaged-contractor-auth"
-    : "sb-vantaged-owner-auth";
+  if (portal === "contractor") return "sb-vantaged-contractor-auth";
+  if (portal === "rep") return "sb-vantaged-rep-auth";
+  return "sb-vantaged-owner-auth";
 }
 
 /**

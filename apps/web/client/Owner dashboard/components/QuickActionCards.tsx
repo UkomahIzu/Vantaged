@@ -3,14 +3,29 @@
 import React, { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { SiteWeatherModal } from "./SiteWeatherModal";
-import { openFloatingProjectChat } from "./DraggableChatWindow";
-import { ShareLinkModal } from "./ShareLinkModal";
-import { StopWorkNoticeModal } from "./StopWorkNoticeModal";
-import { InviteRepresentativeModal } from "./InviteRepresentativeModal";
+import dynamic from "next/dynamic";
+import { openFloatingProjectChat } from "../../../shared/floatingChatEvents";
 import { ProjectItem } from "./ProjectFolderCard";
 import { getActiveProjects } from "../pages/projects dashboard/projectStore";
 import { getOwnerSession } from "../../../shared/vantagedAuth";
+
+const SiteWeatherModal = dynamic(
+  () => import("./SiteWeatherModal").then((m) => m.SiteWeatherModal),
+  { ssr: false }
+);
+const ShareLinkModal = dynamic(
+  () => import("./ShareLinkModal").then((m) => m.ShareLinkModal),
+  { ssr: false }
+);
+const StopWorkNoticeModal = dynamic(
+  () => import("./StopWorkNoticeModal").then((m) => m.StopWorkNoticeModal),
+  { ssr: false }
+);
+const InviteRepresentativeModal = dynamic(
+  () =>
+    import("./InviteRepresentativeModal").then((m) => m.InviteRepresentativeModal),
+  { ssr: false }
+);
 
 export interface ActionCardItem {
   id: string;
@@ -521,29 +536,37 @@ export function QuickActionCards() {
           document.body
         )}
 
-      {/* ── Site Weather & Radar Modal ── */}
-      <SiteWeatherModal
-        isOpen={isWeatherModalOpen}
-        onClose={() => setIsWeatherModalOpen(false)}
-      />
+      {/* ── Site Weather & Radar Modal (lazy-loaded) ── */}
+      {isWeatherModalOpen && (
+        <SiteWeatherModal
+          isOpen={isWeatherModalOpen}
+          onClose={() => setIsWeatherModalOpen(false)}
+        />
+      )}
 
-      {/* ── Stop-Work Notice Modal ── */}
-      <StopWorkNoticeModal
-        isOpen={isStopWorkModalOpen}
-        onClose={() => setIsStopWorkModalOpen(false)}
-      />
+      {/* ── Stop-Work Notice Modal (lazy-loaded) ── */}
+      {isStopWorkModalOpen && (
+        <StopWorkNoticeModal
+          isOpen={isStopWorkModalOpen}
+          onClose={() => setIsStopWorkModalOpen(false)}
+        />
+      )}
 
-      {/* ── Share Live Building Progress Modal ── */}
-      <ShareLinkModal
-        isOpen={isShareModalOpen}
-        onClose={() => setIsShareModalOpen(false)}
-      />
+      {/* ── Share Live Building Progress Modal (lazy-loaded) ── */}
+      {isShareModalOpen && (
+        <ShareLinkModal
+          isOpen={isShareModalOpen}
+          onClose={() => setIsShareModalOpen(false)}
+        />
+      )}
 
-      {/* ── Invite Representative Modal ── */}
-      <InviteRepresentativeModal
-        isOpen={isInviteRepModalOpen}
-        onClose={() => setIsInviteRepModalOpen(false)}
-      />
+      {/* ── Invite Representative Modal (lazy-loaded) ── */}
+      {isInviteRepModalOpen && (
+        <InviteRepresentativeModal
+          isOpen={isInviteRepModalOpen}
+          onClose={() => setIsInviteRepModalOpen(false)}
+        />
+      )}
     </>
   );
 }

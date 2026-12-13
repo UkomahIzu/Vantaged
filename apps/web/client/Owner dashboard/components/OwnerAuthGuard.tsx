@@ -26,13 +26,19 @@ export function OwnerAuthGuard({ children }: { children: React.ReactNode }) {
     };
 
     const verify = async () => {
+      // Cache-first (stale-while-revalidate): render immediately if local session exists
+      // (middleware already verified the HTTP-only cookie on the server), then revalidate in background.
+      if (getOwnerSession()) {
+        setStatus("authenticated");
+      }
+
       const session = await verifyOwnerSessionWithServer();
       if (!session) {
         setStatus("redirecting");
         router.replace("/login");
       } else {
         setStatus("authenticated");
-        await hydrateThrottled(true);
+        void hydrateThrottled(true);
       }
     };
 

@@ -1,13 +1,11 @@
 "use client";
 
 import React, { useState } from "react";
-import { useRouter } from "next/navigation";
 import { useAdminAuth } from "../../context/AdminAuthContext";
 import { IconShield, IconExternalLink } from "../../components/AdminIcons";
 import { ThemeToggle } from "../../components/ThemeToggle";
 
 export default function AdminLoginPage() {
-  const router = useRouter();
   const { login } = useAdminAuth();
 
   const [email, setEmail] = useState<string>("");
@@ -27,7 +25,7 @@ export default function AdminLoginPage() {
         setError(res.error || "Invalid admin email or password.");
         return;
       }
-      router.replace("/");
+      window.location.assign("/");
     } catch {
       setError("Authentication failed. Please verify your admin credentials.");
     } finally {

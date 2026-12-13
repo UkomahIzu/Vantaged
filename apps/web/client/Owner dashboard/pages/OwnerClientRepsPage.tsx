@@ -8,7 +8,7 @@ import { useScrollRestoration } from "../hooks/useScrollRestoration";
 import { VantagedSelect } from "../components/VantagedSelect";
 import { useDemoMode } from "../hooks/useDemoMode";
 import { useOwnerSubscription } from "../hooks/useOwnerSubscription";
-import { getOwnerScopedKey } from "../../../shared/vantagedAuth";
+import { getOwnerScopedKey, getOwnerSession } from "../../../shared/vantagedAuth";
 
 export interface ClientRepItem {
   id: string;
@@ -25,7 +25,11 @@ export interface ClientRepItem {
   avatar: string;
   email: string;
   phone: string;
-  status: "Active" | "Pending Invitation";
+  status: "Active" | "Pending Invitation" | "Revoked";
+  linkCode?: string;
+  inviteUrl?: string;
+  codeStatus?: "PENDING" | "CLAIMED" | "REVOKED" | "EXPIRED";
+  codeExpiresAt?: string;
   mandateSummary: string;
   assignedProjects: {
     id: string;
@@ -565,21 +569,62 @@ export function OwnerClientRepsPage() {
   }, [isDemoMode, subscription.tierId]);
 
   const [reps, setReps] = useState<ClientRepItem[]>([]);
+  const [pendingInvites, setPendingInvites] = useState<ClientRepItem[]>([]);
+  const [showPendingCodesModal, setShowPendingCodesModal] = useState(false);
+  const [ownerProjects, setOwnerProjects] = useState<Array<{ id: string; title: string; progressPercent?: number; status?: string }>>([]);
+  const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
+  const [generatedInviteRep, setGeneratedInviteRep] = useState<ClientRepItem | null>(null);
+  const [generatedEmailMeta, setGeneratedEmailMeta] = useState<{
+    sent: boolean;
+    subject: string;
+    body: string;
+  } | null>(null);
+  const [inviteSubmitting, setInviteSubmitting] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+
+  const fetchRepsFromSupabase = useCallback(async () => {
+    try {
+      const res = await fetch("/api/client-reps", {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json?.success && Array.isArray(json.data)) {
+        const all = json.data as ClientRepItem[];
+        // Only show representatives who have actually created & activated their account
+        setReps(all.filter((r) => r.codeStatus === "CLAIMED" || r.status === "Active"));
+        setPendingInvites(all.filter((r) => r.codeStatus !== "CLAIMED" && r.status !== "Active"));
+      }
+    } catch {}
+  }, []);
 
   useEffect(() => {
-    const sync = () => {
-      setReps(getSourceReps());
-    };
-    sync();
-    window.addEventListener("vantaged_storage_update", sync);
-    window.addEventListener("vantaged_demo_toggle", sync);
-    window.addEventListener("storage", sync);
+    fetchRepsFromSupabase();
+    window.addEventListener("focus", fetchRepsFromSupabase);
+    const session = getOwnerSession();
+    const query = session?.userId ? `?ownerId=${encodeURIComponent(session.userId)}` : "";
+    fetch(`/api/projects${query}`, { cache: "no-store", credentials: "same-origin" })
+      .then((r) => r.json())
+      .then((json) => {
+        if (json?.success && Array.isArray(json.data)) {
+          const list = json.data.map((p: any) => ({
+            id: String(p.id),
+            title: String(p.title || "Building Project"),
+            progressPercent: Number(p.progressPercent || 0),
+            status: String(p.status || "Active Construction"),
+          }));
+          setOwnerProjects(list);
+          if (list.length > 0) {
+            setInviteProject((prev) => prev || list[0].id);
+          }
+        }
+      })
+      .catch(() => {});
     return () => {
-      window.removeEventListener("vantaged_storage_update", sync);
-      window.removeEventListener("vantaged_demo_toggle", sync);
-      window.removeEventListener("storage", sync);
+      window.removeEventListener("focus", fetchRepsFromSupabase);
     };
-  }, [getSourceReps]);
+  }, [fetchRepsFromSupabase]);
 
   const persistReps = (updated: ClientRepItem[]) => {
     setReps(updated);
@@ -588,6 +633,48 @@ export function OwnerClientRepsPage() {
         localStorage.setItem(getOwnerScopedKey(storageKey), JSON.stringify(updated));
       } catch {}
     }
+  };
+
+  const copyToClipboard = (text: string, tag: string) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    setCopiedCodeId(tag);
+    setTimeout(() => setCopiedCodeId(null), 2000);
+  };
+
+  const handleRegenerateCode = async (repId: string) => {
+    try {
+      const res = await fetch("/api/client-reps", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ id: repId, action: "regenerate_code" }),
+      });
+      const json = await res.json();
+      if (res.ok && json?.success && json.data) {
+        const updated = reps.map((r) => (r.id === repId ? (json.data as ClientRepItem) : r));
+        persistReps(updated);
+        if (selectedRep?.id === repId) setSelectedRep(json.data as ClientRepItem);
+      }
+    } catch {}
+  };
+
+  const handleRevokeRep = async (repId: string) => {
+    try {
+      const res = await fetch("/api/client-reps", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ id: repId, action: "revoke" }),
+      });
+      const json = await res.json();
+      if (res.ok && json?.success && json.data) {
+        const updated = reps.map((r) => (r.id === repId ? (json.data as ClientRepItem) : r));
+        persistReps(updated);
+        if (selectedRep?.id === repId) setSelectedRep(json.data as ClientRepItem);
+      }
+    } catch {}
   };
 
   const [selectedRep, setSelectedRep] = useState<ClientRepItem | null>(null);
@@ -620,27 +707,36 @@ export function OwnerClientRepsPage() {
     setSaveSuccessNotice(false);
   };
 
-  const handleSavePermissions = () => {
+  const handleSavePermissions = async () => {
     if (!managingPermissionsRep) return;
+    const nextPermissions = {
+      viewProgress: permViewProgress,
+      approveStages: permApproveStages,
+      managePayments: permManagePayments,
+      changeRequests: permChangeRequests,
+      messageContractor: permMessageContractor,
+      manageShareLinks: permManageShareLinks,
+      invitePeople: permInvitePeople,
+      maxEscrowLimit: escrowLimit,
+      maxChangeLimit: changeLimit,
+    };
     const next = reps.map((r) =>
       r.id === managingPermissionsRep.id
-        ? {
-            ...r,
-            permissions: {
-              viewProgress: permViewProgress,
-              approveStages: permApproveStages,
-              managePayments: permManagePayments,
-              changeRequests: permChangeRequests,
-              messageContractor: permMessageContractor,
-              manageShareLinks: permManageShareLinks,
-              invitePeople: permInvitePeople,
-              maxEscrowLimit: escrowLimit,
-              maxChangeLimit: changeLimit,
-            },
-          }
+        ? { ...r, permissions: nextPermissions }
         : r
     );
     persistReps(next);
+    try {
+      await fetch("/api/client-reps", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          id: managingPermissionsRep.id,
+          permissions: nextPermissions,
+        }),
+      });
+    } catch {}
     setSaveSuccessNotice(true);
     setTimeout(() => {
       setSaveSuccessNotice(false);
@@ -697,7 +793,7 @@ export function OwnerClientRepsPage() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteTitle, setInviteTitle] = useState("");
   const [inviteDiscipline, setInviteDiscipline] = useState<ClientRepItem["discipline"]>("Structural & Civil");
-  const [inviteProject, setInviteProject] = useState("Lekki Phase 1 Luxury Villa");
+  const [inviteProject, setInviteProject] = useState("");
   const [inviteSuccessNotice, setInviteSuccessNotice] = useState(false);
 
   const handleToggleFavorite = (repId: string, e: React.MouseEvent) => {
@@ -733,67 +829,51 @@ export function OwnerClientRepsPage() {
     });
   }, [reps, selectedDiscipline, selectedState, onlyVerified, onlyFavorites, searchQuery]);
 
-  const handleSendInvite = (e: React.FormEvent) => {
+  const handleSendInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inviteName.trim() || !inviteEmail.trim()) return;
+    setInviteSubmitting(true);
+    setInviteError(null);
 
-    const newRep: ClientRepItem = {
-      id: `rep-${Date.now()}`,
-      name: inviteName.trim(),
-      title: inviteTitle.trim() || "Independent Client Representative",
-      discipline: inviteDiscipline,
-      location: "Lekki, Lagos",
-      state: "Lagos",
-      stagesVerifiedCount: 0,
-      licenseNumber: "Accreditation Verification Pending",
-      isVerified: false,
-      isFavorite: false,
-      isFeatured: false,
-      avatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=160&h=160&fit=crop&crop=face",
-      email: inviteEmail.trim(),
-      phone: "+234 800 000 0000",
-      status: "Pending Invitation",
-      mandateSummary: `Authorized client representative appointed to oversee milestones and quality assurance for ${inviteProject}.`,
-      assignedProjects: [
-        {
-          id: `proj-${Date.now()}`,
-          title: inviteProject,
-          roleOnProject: inviteTitle.trim() || "Client Representative",
-          progressPercent: 50,
-          status: "Active Construction",
-        },
-      ],
-      permissions: {
-        viewProgress: false,
-        approveStages: false,
-        managePayments: false,
-        changeRequests: false,
-        messageContractor: false,
-        manageShareLinks: false,
-        invitePeople: false,
-      },
-      recentAudits: [
-        {
-          id: `log-${Date.now()}`,
-          action: `Invitation link dispatched to ${inviteEmail.trim()}`,
-          projectTitle: inviteProject,
-          module: "Site Inspection",
-          status: "Pending Review",
-          timestamp: "Just now",
-        },
-      ],
-    };
+    const matchedProj = ownerProjects.find((p) => p.id === inviteProject || p.title === inviteProject);
 
-    const next = [newRep, ...reps];
-    persistReps(next);
-    setInviteSuccessNotice(true);
-    setTimeout(() => {
-      setInviteSuccessNotice(false);
-      setIsInviteModalOpen(false);
-      setInviteName("");
-      setInviteEmail("");
-      setInviteTitle("");
-    }, 1500);
+    try {
+      const res = await fetch("/api/client-reps", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          name: inviteName.trim(),
+          email: inviteEmail.trim().toLowerCase(),
+          title: inviteTitle.trim() || "Independent Client Representative",
+          discipline: inviteDiscipline,
+          projectId: matchedProj?.id,
+          projectTitle: matchedProj?.title || (inviteProject || "Assigned Build"),
+          progressPercent: matchedProj?.progressPercent ?? 0,
+          projectStatus: matchedProj?.status || "Active Construction",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success || !json.data) {
+        setInviteError(json?.error || "Could not generate representative link code.");
+        return;
+      }
+
+      const createdRep = json.data as ClientRepItem;
+      // Do NOT add to the active Representatives list until the rep activates their account
+      setPendingInvites((prev) => [createdRep, ...prev.filter((p) => p.id !== createdRep.id)]);
+      setGeneratedInviteRep(createdRep);
+      setGeneratedEmailMeta({
+        sent: Boolean(json?.emailDelivery?.sent),
+        subject: json?.emailDraft?.subject || `Vantaged Representative Invitation`,
+        body: json?.emailDraft?.body || "",
+      });
+      setInviteSuccessNotice(true);
+    } catch {
+      setInviteError("Network error while creating representative link code.");
+    } finally {
+      setInviteSubmitting(false);
+    }
   };
 
   return (
@@ -1668,6 +1748,79 @@ export function OwnerClientRepsPage() {
                   )}
                 </div>
               </div>
+
+              {/* Representative Link Code & Activation Status */}
+              {selectedRep.linkCode && (
+                <div className="p-3.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)]">
+                      Representative Link Code
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                        selectedRep.codeStatus === "CLAIMED"
+                          ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                          : selectedRep.codeStatus === "REVOKED" || selectedRep.codeStatus === "EXPIRED"
+                          ? "bg-rose-50 text-rose-700 border border-rose-200"
+                          : "bg-[var(--vt-color-orange-50,#FFF4EE)] text-[var(--vt-color-orange-700,#B33C08)] border border-[var(--vt-color-orange-200,#FDCAA9)]"
+                      }`}
+                    >
+                      {selectedRep.codeStatus || "PENDING"}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-[var(--vt-color-border-default,#E2E0EC)]">
+                    <code className="font-mono text-sm font-extrabold tracking-wider text-[var(--vt-color-indigo-900,#261A66)]">
+                      {selectedRep.linkCode}
+                    </code>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => copyToClipboard(selectedRep.linkCode!, `code-${selectedRep.id}`)}
+                        className="h-7 px-2.5 rounded-md bg-[var(--vt-color-indigo-900,#261A66)] text-white text-[11px] font-bold cursor-pointer hover:opacity-90"
+                      >
+                        {copiedCodeId === `code-${selectedRep.id}` ? "Copied!" : "Copy Code"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const origin = typeof window !== "undefined" ? window.location.origin : "";
+                          copyToClipboard(`${origin}${selectedRep.inviteUrl || `/rep/join?code=${selectedRep.linkCode}`}`, `url-${selectedRep.id}`);
+                        }}
+                        className="h-7 px-2.5 rounded-md bg-white border border-[var(--vt-color-border-default,#E2E0EC)] text-[var(--vt-color-indigo-900,#261A66)] text-[11px] font-bold cursor-pointer hover:bg-[var(--vt-color-neutral-50,#F7F7FA)]"
+                      >
+                        {copiedCodeId === `url-${selectedRep.id}` ? "Copied Link!" : "Copy Link"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-[var(--vt-color-neutral-500,#7C7894)]">
+                      {selectedRep.codeExpiresAt
+                        ? `Expires ${new Date(selectedRep.codeExpiresAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}`
+                        : "7-day activation window"}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleRegenerateCode(selectedRep.id)}
+                        className="font-bold text-[var(--vt-color-orange-600,#D84C0B)] hover:underline cursor-pointer"
+                      >
+                        Regenerate Code
+                      </button>
+                      {selectedRep.codeStatus !== "REVOKED" && (
+                        <button
+                          type="button"
+                          onClick={() => handleRevokeRep(selectedRep.id)}
+                          className="font-bold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          Revoke Access
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Modal Footer Actions */}
@@ -1718,20 +1871,100 @@ export function OwnerClientRepsPage() {
               </button>
             </div>
 
-            {inviteSuccessNotice ? (
-              <div className="p-8 text-center flex flex-col items-center justify-center gap-2">
-                <div className="w-12 h-12 rounded-full bg-[var(--vt-color-orange-50,#FFF4EE)] text-[var(--vt-color-orange-600,#D84C0B)] flex items-center justify-center text-xl font-bold">
+            {inviteSuccessNotice && generatedInviteRep ? (
+              <div className="p-6 flex flex-col items-center text-center gap-4">
+                <div className="w-12 h-12 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center text-xl font-bold">
                   ✓
                 </div>
-                <h4 className="text-base font-extrabold text-[var(--vt-color-indigo-900,#261A66)]">
-                  Invitation Dispatched!
-                </h4>
-                <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)] max-w-xs">
-                  Unique link code has been sent to {inviteEmail}. Representative will be authorized upon acceptance.
-                </p>
+                <div>
+                  <h4 className="text-base font-extrabold text-[var(--vt-color-indigo-900,#261A66)]">
+                    {generatedEmailMeta?.sent
+                      ? "Invitation Email Sent & Link Code Ready"
+                      : "Representative Link Code Ready to Send"}
+                  </h4>
+                  <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)] mt-1 max-w-sm">
+                    {generatedEmailMeta?.sent
+                      ? `A branded Vantaged invitation email showing you as the sender has been sent to ${generatedInviteRep.email}.`
+                      : `Send the pre-formatted Vantaged invitation email (showing you as the sender, the activation link, and the code) to ${generatedInviteRep.email}.`}
+                  </p>
+                </div>
+
+                <div className="w-full p-4 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex flex-col gap-2.5">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)]">
+                    Unique Link Code (Valid 7 Days)
+                  </span>
+                  <code className="font-mono text-lg font-black tracking-widest text-[var(--vt-color-indigo-900,#261A66)]">
+                    {generatedInviteRep.linkCode}
+                  </code>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {generatedEmailMeta && (
+                      <>
+                        <a
+                          href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+                            generatedInviteRep.email
+                          )}&su=${encodeURIComponent(
+                            generatedEmailMeta.subject
+                          )}&body=${encodeURIComponent(generatedEmailMeta.body)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="h-8 px-3.5 rounded-md bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <span>Send via Gmail ↗</span>
+                        </a>
+                        <a
+                          href={`mailto:${encodeURIComponent(
+                            generatedInviteRep.email
+                          )}?subject=${encodeURIComponent(
+                            generatedEmailMeta.subject
+                          )}&body=${encodeURIComponent(generatedEmailMeta.body)}`}
+                          className="h-8 px-3 rounded-md bg-white border border-[var(--vt-color-border-default,#E2E0EC)] text-[var(--vt-color-indigo-900,#261A66)] text-xs font-bold inline-flex items-center cursor-pointer hover:bg-[var(--vt-color-neutral-50,#F7F7FA)]"
+                        >
+                          Mail App
+                        </a>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard(generatedInviteRep.linkCode || "", "modal-code")}
+                      className="h-8 px-3 rounded-md bg-white border border-[var(--vt-color-border-default,#E2E0EC)] text-[var(--vt-color-indigo-900,#261A66)] text-xs font-bold cursor-pointer hover:bg-[var(--vt-color-neutral-50,#F7F7FA)]"
+                    >
+                      {copiedCodeId === "modal-code" ? "Code Copied!" : "Copy Code"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const origin = typeof window !== "undefined" ? window.location.origin : "";
+                        copyToClipboard(`${origin}${generatedInviteRep.inviteUrl || `/rep/join?code=${generatedInviteRep.linkCode}`}`, "modal-url");
+                      }}
+                      className="h-8 px-3 rounded-md bg-white border border-[var(--vt-color-border-default,#E2E0EC)] text-[var(--vt-color-indigo-900,#261A66)] text-xs font-bold cursor-pointer hover:bg-[var(--vt-color-neutral-50,#F7F7FA)]"
+                    >
+                      {copiedCodeId === "modal-url" ? "Link Copied!" : "Copy Link"}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInviteSuccessNotice(false);
+                    setGeneratedInviteRep(null);
+                    setIsInviteModalOpen(false);
+                    setInviteName("");
+                    setInviteEmail("");
+                    setInviteTitle("");
+                  }}
+                  className="h-9 px-5 rounded-md bg-[var(--vt-color-indigo-900,#261A66)] text-white text-xs font-bold cursor-pointer"
+                >
+                  Done
+                </button>
               </div>
             ) : (
               <form onSubmit={handleSendInvite} className="p-5 flex flex-col gap-3.5 text-xs">
+                {inviteError && (
+                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                    {inviteError}
+                  </div>
+                )}
                 <div>
                   <label className="block text-[11px] font-extrabold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)] mb-1">
                     Representative Name *
@@ -1788,12 +2021,11 @@ export function OwnerClientRepsPage() {
                       value={inviteProject}
                       onChange={(val) => setInviteProject(val)}
                       className="w-full h-9 px-2.5 rounded-md bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] text-xs font-semibold text-[var(--vt-color-indigo-900,#261A66)]"
-                      options={[
-                        { value: "Lekki Phase 1 Luxury Villa", label: "Lekki Phase 1 Luxury Villa" },
-                        { value: "The Enclave Waterfront Resort", label: "The Enclave Waterfront Resort" },
-                        { value: "Guzape Hills Residence", label: "Guzape Hills Residence" },
-                        { value: "Banana Island Horizon Penthouse", label: "Banana Island Horizon Penthouse" },
-                      ]}
+                      options={
+                        ownerProjects.length > 0
+                          ? ownerProjects.map((p) => ({ value: p.id, label: p.title }))
+                          : [{ value: "All Assigned Sites", label: "No active projects yet (Assign later)" }]
+                      }
                     />
                   </div>
                 </div>
@@ -1822,9 +2054,10 @@ export function OwnerClientRepsPage() {
 
                   <button
                     type="submit"
-                    className="h-9 px-4 rounded-md bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold transition-all cursor-pointer shadow-2xs active:scale-95 font-sans"
+                    disabled={inviteSubmitting}
+                    className="h-9 px-4 rounded-md bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold transition-all cursor-pointer shadow-2xs active:scale-95 font-sans disabled:opacity-50"
                   >
-                    Send Invitation Link →
+                    {inviteSubmitting ? "Generating Code..." : "Generate Link Code →"}
                   </button>
                 </div>
               </form>

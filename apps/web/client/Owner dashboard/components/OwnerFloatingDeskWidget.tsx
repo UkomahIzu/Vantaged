@@ -1,13 +1,18 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import dynamic from "next/dynamic";
 import {
-  DraggableChatWindow,
   FLOATING_CHAT_OPEN_EVENT,
   readLastChatTarget,
   saveLastChatTarget,
   type FloatingChatTarget,
-} from "./DraggableChatWindow";
+} from "../../../shared/floatingChatEvents";
+
+const DraggableChatWindow = dynamic(
+  () => import("./DraggableChatWindow").then((m) => m.DraggableChatWindow),
+  { ssr: false }
+);
 import { getActiveProjects } from "../pages/projects dashboard/projectStore";
 import {
   getOwnerSession,
@@ -123,26 +128,28 @@ export function OwnerFloatingDeskWidget({ role = "owner" }: FloatingChatLauncher
 
   return (
     <>
-      {/* Movable Live Chat Window */}
-      <DraggableChatWindow
-        isOpen={isChatOpen}
-        onClose={() => {
-          setIsChatOpen(false);
-          setIsMinimized(false);
-        }}
-        isMinimized={isMinimized}
-        onMinimizedChange={setIsMinimized}
-        viewerRole={role}
-        projectId={activeTarget?.projectId}
-        projectName={activeTarget?.projectName}
-        projectLocation={activeTarget?.projectLocation}
-        counterpartyName={activeTarget?.counterpartyName}
-        counterpartySubtitle={activeTarget?.counterpartySubtitle}
-        contractorName={activeTarget?.contractorName}
-        contractorCompany={activeTarget?.contractorCompany}
-        ownerId={activeTarget?.ownerId}
-        companyId={activeTarget?.companyId}
-      />
+      {/* Movable Live Chat Window (lazy-loaded only when opened) */}
+      {isChatOpen && (
+        <DraggableChatWindow
+          isOpen={isChatOpen}
+          onClose={() => {
+            setIsChatOpen(false);
+            setIsMinimized(false);
+          }}
+          isMinimized={isMinimized}
+          onMinimizedChange={setIsMinimized}
+          viewerRole={role}
+          projectId={activeTarget?.projectId}
+          projectName={activeTarget?.projectName}
+          projectLocation={activeTarget?.projectLocation}
+          counterpartyName={activeTarget?.counterpartyName}
+          counterpartySubtitle={activeTarget?.counterpartySubtitle}
+          contractorName={activeTarget?.contractorName}
+          contractorCompany={activeTarget?.contractorCompany}
+          ownerId={activeTarget?.ownerId}
+          companyId={activeTarget?.companyId}
+        />
+      )}
 
       {/* Sleek Circular Floating Chat Icon Button (Bottom-Right) */}
       <div

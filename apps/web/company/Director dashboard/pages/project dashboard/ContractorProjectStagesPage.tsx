@@ -46,18 +46,67 @@ export function ContractorProjectStagesPage({ projectId }: ContractorProjectStag
   const [selectedPresetId, setSelectedPresetId] = useState<string>(BUILT_IN_PLATFORM_PRESETS[0]?.id || "");
   const [confirmReplacePlan, setConfirmReplacePlan] = useState(false);
 
+  const normalizeCompanyStages = (list: ContractorProjectStage[]): ContractorProjectStage[] =>
+    list.map((s) => {
+      const norm = String(s.status || "").trim().toLowerCase();
+      if (norm === "changes requested" || norm === "revision requested" || norm === "fix requested") {
+        return { ...s, status: "Fix Requested" as const };
+      }
+      return s;
+    });
+
   useEffect(() => {
-    const sync = () => {
-      setStages(loadProjectKey(projectId, "stages", project.stages));
+    let active = true;
+    const syncLocal = () => {
+      setStages(normalizeCompanyStages(loadProjectKey(projectId, "stages", project.stages)));
     };
-    sync();
-    window.addEventListener(CONTRACTOR_STORAGE_EVENT, sync);
-    window.addEventListener(SHARED_SYNC_EVENT, sync);
-    window.addEventListener("storage", sync);
+    const syncRemote = async () => {
+      try {
+        const res = await fetch(
+          `/api/project-state?key=${encodeURIComponent(`vantaged_cproj_stages_${projectId}`)}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok || !active) return;
+        const json = await res.json();
+        const serverStages = json?.data;
+        if (Array.isArray(serverStages) && serverStages.length > 0 && active) {
+          const normalized = normalizeCompanyStages(serverStages);
+          try {
+            window.localStorage.setItem(
+              `vantaged_cproj_stages_${projectId}`,
+              JSON.stringify(normalized)
+            );
+          } catch {
+            // ignore quota errors
+          }
+          setStages(normalized);
+        }
+      } catch {
+        // non-blocking
+      }
+    };
+
+    syncLocal();
+    void syncRemote();
+
+    const onFocus = () => {
+      void syncRemote();
+    };
+    const poll = window.setInterval(() => {
+      if (document.visibilityState === "visible") void syncRemote();
+    }, 10000);
+
+    window.addEventListener(CONTRACTOR_STORAGE_EVENT, syncLocal);
+    window.addEventListener(SHARED_SYNC_EVENT, syncLocal);
+    window.addEventListener("storage", syncLocal);
+    window.addEventListener("focus", onFocus);
     return () => {
-      window.removeEventListener(CONTRACTOR_STORAGE_EVENT, sync);
-      window.removeEventListener(SHARED_SYNC_EVENT, sync);
-      window.removeEventListener("storage", sync);
+      active = false;
+      window.clearInterval(poll);
+      window.removeEventListener(CONTRACTOR_STORAGE_EVENT, syncLocal);
+      window.removeEventListener(SHARED_SYNC_EVENT, syncLocal);
+      window.removeEventListener("storage", syncLocal);
+      window.removeEventListener("focus", onFocus);
     };
   }, [projectId, project.stages]);
 
@@ -412,7 +461,7 @@ export function ContractorProjectStagesPage({ projectId }: ContractorProjectStag
                         }}
                         className="h-9 px-3.5 rounded-md bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold shadow-[0_2px_8px_rgba(239,95,24,0.28)] cursor-pointer transition-all"
                       >
-                        Submit for Review
+                        {stage.status === "Fix Requested" ? "Resubmit for Review" : "Submit for Review"}
                       </button>
                     )}
                   </div>

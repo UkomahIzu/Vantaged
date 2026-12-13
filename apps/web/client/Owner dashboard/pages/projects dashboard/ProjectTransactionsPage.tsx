@@ -56,16 +56,49 @@ export function ProjectTransactionsPage({ projectId = "proj-lekki" }: ProjectTra
   const [copiedEscrowCode, setCopiedEscrowCode] = useState(false);
   const [isExportNoticeOpen, setIsExportNoticeOpen] = useState(false);
 
-  // Deposit modal state
+  // Deposit / Transfer modal state
   const [isDepositModalOpen, setIsDepositModalOpen] = useState(false);
   const [depositAmountInput, setDepositAmountInput] = useState("25000000");
-  const [depositMethod, setDepositMethod] = useState<"transfer" | "card">("transfer");
+  const [depositMethod, setDepositMethod] = useState<"wallet" | "paystack">("wallet");
   const [depositStep, setDepositStep] = useState<"form" | "confirming" | "success">("form");
   const [depositError, setDepositError] = useState<string | null>(null);
+  const [lastTransferReceipt, setLastTransferReceipt] = useState<{
+    reference: string;
+    amountNaira: number;
+    source: "wallet" | "paystack";
+  } | null>(null);
+
+  // Live Postgres Wallet balances (Main Vantaged Account + This Project's Escrow Account)
+  const [mainWalletBalance, setMainWalletBalance] = useState<number>(0);
+  const [projectEscrowBalance, setProjectEscrowBalance] = useState<number>(0);
+  const [walletLoaded, setWalletLoaded] = useState(false);
+
+  const loadWalletBalances = async () => {
+    try {
+      const res = await fetch(
+        `/api/wallet?projectId=${encodeURIComponent(projectId)}`,
+        { cache: "no-store", credentials: "same-origin" }
+      );
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json?.success && json?.data) {
+        setMainWalletBalance(Number(json.data.mainBalanceNaira ?? 0));
+        setProjectEscrowBalance(Number(json.data.projectBalanceNaira ?? 0));
+        setWalletLoaded(true);
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    void loadWalletBalances();
+    const onFocus = () => void loadWalletBalances();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [projectId]);
 
   // Verify Paystack Escrow Deposit callback on return
   useEffect(() => {
-    verifyPaystackCallback().then((result) => {
+    verifyPaystackCallback().then(async (result) => {
       if (!result.checked) return;
       if (result.success && result.data && result.data.purpose === "escrow_deposit") {
         const paidAmount = Number(result.data.amountNaira || 0);
@@ -92,7 +125,6 @@ export function ProjectTransactionsPage({ projectId = "proj-lekki" }: ProjectTra
           nextListForSync = next;
           return next;
         });
-        // Run side effects outside of setState updater
         if (addedNewTx && nextListForSync) {
           try {
             localStorage.setItem(`vantaged_tranches_${projectId}`, JSON.stringify(nextListForSync));
@@ -112,6 +144,8 @@ export function ProjectTransactionsPage({ projectId = "proj-lekki" }: ProjectTra
             });
           } catch {}
         }
+        await loadWalletBalances();
+        setLastTransferReceipt({ reference: ref, amountNaira: paidAmount, source: "paystack" });
         setDepositAmountInput(String(paidAmount));
         setDepositStep("success");
         setIsDepositModalOpen(true);
@@ -211,10 +245,13 @@ export function ProjectTransactionsPage({ projectId = "proj-lekki" }: ProjectTra
   }, [transactions]);
 
   const totalInEscrow = useMemo(() => {
+    if (walletLoaded) {
+      return projectEscrowBalance;
+    }
     return transactions
       .filter((t) => t.status === "Held on Vantaged" || t.status === "Ready for Your Approval")
       .reduce((acc, t) => acc + t.amount, 0);
-  }, [transactions]);
+  }, [walletLoaded, projectEscrowBalance, transactions]);
 
   const retainageAmount = project.contractValue * 0.05;
 
@@ -336,13 +373,82 @@ export function ProjectTransactionsPage({ projectId = "proj-lekki" }: ProjectTra
     });
   }, [transactions, activeTab, searchQuery]);
 
-  // Execute real Paystack Escrow Deposit
+  // Execute either (1) Main Vantaged Account → Project Escrow Transfer, or (2) Direct Paystack Checkout
   const handleExecuteDeposit = async () => {
     const rawVal = depositAmountInput.replace(/[^0-9]/g, "");
-    const parsedAmount = Math.max(1000, parseInt(rawVal, 10) || 25000000);
+    const parsedAmount = Math.max(0, parseInt(rawVal, 10) || 0);
+    if (parsedAmount < 100) {
+      setDepositError("Minimum amount is ₦100.");
+      return;
+    }
+
     setDepositError(null);
     setDepositStep("confirming");
 
+    if (depositMethod === "wallet") {
+      try {
+        const res = await fetch("/api/wallet/transfer", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({
+            projectId,
+            projectTitle: project.title,
+            amountNaira: parsedAmount,
+          }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success) {
+          if (typeof json?.availableMainBalanceNaira === "number") {
+            setMainWalletBalance(json.availableMainBalanceNaira);
+          }
+          setDepositError(
+            json?.error || "Could not transfer funds from your Main Vantaged Account."
+          );
+          setDepositStep("form");
+          return;
+        }
+
+        const ref = String(json.data?.reference || `VTG-TRF-${Date.now()}`);
+        setMainWalletBalance(Number(json.data?.mainBalanceNaira ?? 0));
+        setProjectEscrowBalance(Number(json.data?.projectBalanceNaira ?? 0));
+        setWalletLoaded(true);
+
+        const newTx: ProjectTransactionTranche = {
+          id: `tx-trf-${ref}`,
+          trancheNumber: transactions.length + 1,
+          title: `Project Account Funding: ${project.title}`,
+          stageLinked: "Main Account → Project Escrow",
+          amount: parsedAmount,
+          status: "Held on Vantaged",
+          dueDate: "Transferred from Main Account",
+          paidDate: "Today, Just now",
+          bankSessionId: ref,
+          paymentMethod: "Vantaged Main Account Transfer",
+          notes: `₦${parsedAmount.toLocaleString("en-NG")} transferred from your Main Vantaged Account into ${project.title}'s dedicated Escrow Account.`,
+        };
+        const nextList = [newTx, ...transactions];
+        setTransactions(nextList);
+        try {
+          localStorage.setItem(`vantaged_tranches_${projectId}`, JSON.stringify(nextList));
+          syncOwnerEscrowDepositToContractor({
+            projectId,
+            projectTitle: project.title,
+            amountNaira: parsedAmount,
+            reference: ref,
+          });
+        } catch {}
+
+        setLastTransferReceipt({ reference: ref, amountNaira: parsedAmount, source: "wallet" });
+        setDepositStep("success");
+      } catch {
+        setDepositStep("form");
+        setDepositError("Network error transferring funds. Please try again.");
+      }
+      return;
+    }
+
+    // Direct Bank / Card checkout via Paystack
     const session = getOwnerSession();
     const res = await startPaystackCheckout({
       email: session?.email || "owner@vantaged.io",
@@ -418,13 +524,18 @@ export function ProjectTransactionsPage({ projectId = "proj-lekki" }: ProjectTra
               <button
                 type="button"
                 onClick={() => {
+                  setDepositError(null);
+                  setDepositMethod("wallet");
                   setDepositStep("form");
+                  if (nextTrancheAmount > 0) {
+                    setDepositAmountInput(String(nextTrancheAmount));
+                  }
                   setIsDepositModalOpen(true);
                 }}
                 className="h-10 px-4 rounded-lg bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold transition-all shadow-2xs cursor-pointer flex items-center gap-1.5"
               >
                 <IconPlus className="w-4 h-4" />
-                <span>Deposit to Escrow</span>
+                <span>Transfer to Project Account</span>
               </button>
             )}
           </div>
@@ -1452,7 +1563,7 @@ export function ProjectTransactionsPage({ projectId = "proj-lekki" }: ProjectTra
         </div>
       )}
 
-      {/* ── Fund Escrow Deposit Modal (PRD Flow CL-7 / CL-M01-M03) ── */}
+      {/* ── Fund Project Escrow Modal (Strictly from Main Vantaged Account) ── */}
       {isDepositModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-xs animate-in fade-in duration-150">
           <div className="w-full max-w-md bg-white border border-[var(--vt-color-border-default,#E2E0EC)] rounded-2xl shadow-2xl p-6 flex flex-col gap-4 font-sans">
@@ -1461,98 +1572,119 @@ export function ProjectTransactionsPage({ projectId = "proj-lekki" }: ProjectTra
                 <div className="flex items-center justify-between border-b pb-3 border-[var(--vt-color-border-default,#E2E0EC)]">
                   <div>
                     <h3 className="text-base font-black text-[var(--vt-color-indigo-900,#261A66)]">
-                      Deposit to Project Escrow
+                      Transfer to Project Escrow Account
                     </h3>
                     <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)] mt-0.5">
-                      Fund your dedicated project escrow vault safely
+                      Allocate funds from your Main Vantaged Account to {project.title}
                     </p>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setIsDepositModalOpen(false)}
+                    onClick={() => {
+                      setIsDepositModalOpen(false);
+                      setDepositError(null);
+                    }}
                     className="w-8 h-8 rounded-lg bg-[var(--vt-color-neutral-100,#EFEEF5)] hover:bg-[var(--vt-color-neutral-200,#E2E0EC)] text-[var(--vt-color-neutral-600,#5E5A7D)] flex items-center justify-center transition-colors cursor-pointer"
                   >
                     <IconClose className="w-4 h-4" />
                   </button>
                 </div>
 
-                {/* Method selector */}
-                <div className="grid grid-cols-2 gap-2 text-xs font-bold">
-                  <button
-                    type="button"
-                    onClick={() => setDepositMethod("transfer")}
-                    className={`p-2.5 rounded-lg border text-center transition-all cursor-pointer ${
-                      depositMethod === "transfer"
-                        ? "bg-[var(--vt-color-orange-50,#FFF4EE)] border-[var(--vt-color-orange-300,#FBA674)] text-[var(--vt-color-orange-800,#8F320D)] font-bold"
-                        : "bg-white border-[var(--vt-color-border-default,#E2E0EC)] text-[var(--vt-color-neutral-600,#5E5A7D)]"
-                    }`}
-                  >
-                    Bank Transfer (NIBSS)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDepositMethod("card")}
-                    className={`p-2.5 rounded-lg border text-center transition-all cursor-pointer ${
-                      depositMethod === "card"
-                        ? "bg-[var(--vt-color-orange-50,#FFF4EE)] border-[var(--vt-color-orange-300,#FBA674)] text-[var(--vt-color-orange-800,#8F320D)] font-bold"
-                        : "bg-white border-[var(--vt-color-border-default,#E2E0EC)] text-[var(--vt-color-neutral-600,#5E5A7D)]"
-                    }`}
-                  >
-                    Debit Card / Online
-                  </button>
-                </div>
+                {depositError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex flex-col gap-2">
+                    <span>{depositError}</span>
+                    <Link
+                      href="/owner/transactions"
+                      className="text-[#B33C08] underline font-extrabold"
+                    >
+                      Go to Main Transactions to Deposit via Paystack →
+                    </Link>
+                  </div>
+                )}
 
-                {/* Transfer Info */}
-                {depositMethod === "transfer" ? (
-                  <div className="p-4 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex flex-col gap-2.5 text-xs">
-                    <span className="text-[10px] font-bold uppercase text-[var(--vt-color-neutral-400,#A3A0B8)]">
-                      Transfer into your dedicated project vault:
-                    </span>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[var(--vt-color-neutral-500,#7C7894)]">Bank Name:</span>
-                      <strong className="text-[var(--vt-color-indigo-900,#261A66)]">Providus Bank / Zenith</strong>
+                <div className="p-4 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex flex-col gap-3 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="p-2.5 rounded-lg bg-white border border-[var(--vt-color-border-default,#E2E0EC)]">
+                      <span className="text-[10px] font-bold uppercase text-[var(--vt-color-neutral-400,#A3A0B8)] block">
+                        Main Account Balance
+                      </span>
+                      <span
+                        className="text-sm font-black text-[var(--vt-color-indigo-900,#261A66)]"
+                        style={{ fontFeatureSettings: "'tnum' 1" }}
+                      >
+                        ₦{mainWalletBalance.toLocaleString("en-NG")}
+                      </span>
                     </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[var(--vt-color-neutral-500,#7C7894)]">Account Name:</span>
-                      <strong className="text-[var(--vt-color-indigo-900,#261A66)] truncate max-w-[200px]">Vantaged Escrow - {project.title}</strong>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[var(--vt-color-neutral-500,#7C7894)]">Virtual Account No:</span>
-                      <span className="font-mono text-sm font-black text-[var(--vt-color-orange-600,#D84C0B)]">9910482109</span>
-                    </div>
-
-                    <div className="flex flex-col gap-1 pt-2 border-t border-[var(--vt-color-border-default,#E2E0EC)]">
-                      <label className="text-[11px] font-bold text-[var(--vt-color-indigo-900,#261A66)]">
-                        Amount to Deposit (NGN)
-                      </label>
-                      <input
-                        type="number"
-                        value={depositAmountInput}
-                        onChange={(e) => setDepositAmountInput(e.target.value)}
-                        placeholder="e.g. 25000000"
-                        className="h-9 px-3 rounded-lg bg-white border border-[var(--vt-color-border-default,#E2E0EC)] text-xs font-bold text-[var(--vt-color-neutral-900,#191530)]"
-                      />
+                    <div className="p-2.5 rounded-lg bg-white border border-[var(--vt-color-border-default,#E2E0EC)]">
+                      <span className="text-[10px] font-bold uppercase text-[var(--vt-color-neutral-400,#A3A0B8)] block">
+                        Project Escrow Now
+                      </span>
+                      <span
+                        className="text-sm font-black text-[var(--vt-color-orange-600,#D84C0B)]"
+                        style={{ fontFeatureSettings: "'tnum' 1" }}
+                      >
+                        ₦{projectEscrowBalance.toLocaleString("en-NG")}
+                      </span>
                     </div>
                   </div>
-                ) : (
-                  <div className="flex flex-col gap-2 text-xs">
-                    <label className="font-bold text-[var(--vt-color-indigo-900,#261A66)]">
-                      Amount to Deposit (NGN)
+
+                  {mainWalletBalance === 0 && (
+                    <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-center justify-between gap-2">
+                      <span>Your Main Vantaged Account is ₦0. Deposit from your bank first.</span>
+                      <Link
+                        href="/owner/transactions"
+                        className="px-2.5 py-1 rounded-md bg-[#EF5F18] text-white font-bold shrink-0"
+                      >
+                        Deposit →
+                      </Link>
+                    </div>
+                  )}
+
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[11px] font-bold text-[var(--vt-color-indigo-900,#261A66)]">
+                      Amount to Transfer to {project.title} (₦)
                     </label>
                     <input
                       type="number"
                       value={depositAmountInput}
                       onChange={(e) => setDepositAmountInput(e.target.value)}
-                      placeholder="e.g. 25,000,000"
-                      className="h-10 px-3.5 rounded-lg bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] text-sm font-bold text-[var(--vt-color-neutral-900,#191530)]"
+                      placeholder="e.g. 25000000"
+                      className="h-10 px-3 rounded-lg bg-white border border-[var(--vt-color-border-default,#E2E0EC)] text-sm font-bold text-[var(--vt-color-neutral-900,#191530)]"
                     />
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      {nextTrancheAmount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setDepositAmountInput(String(nextTrancheAmount))}
+                          className="px-2 py-1 rounded-md bg-white border border-[var(--vt-color-orange-300,#FBA674)] text-[10.5px] font-bold text-[var(--vt-color-orange-700,#B33C08)] cursor-pointer"
+                        >
+                          Next Stage ({formatNaira(nextTrancheAmount)})
+                        </button>
+                      )}
+                      {mainWalletBalance > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setDepositAmountInput(String(mainWalletBalance))}
+                          className="px-2 py-1 rounded-md bg-white border border-[var(--vt-color-border-default,#E2E0EC)] text-[10.5px] font-bold text-[var(--vt-color-indigo-900,#261A66)] cursor-pointer"
+                        >
+                          Max ({formatNaira(mainWalletBalance)})
+                        </button>
+                      )}
+                    </div>
                   </div>
-                )}
+
+                  <p className="text-[10.5px] text-[var(--vt-color-neutral-500,#7C7894)] leading-relaxed">
+                    Any unused funds left in this project&apos;s escrow account after all building stages are completed will be automatically returned to your Main Vantaged Account.
+                  </p>
+                </div>
 
                 <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--vt-color-border-default,#E2E0EC)]">
                   <button
                     type="button"
-                    onClick={() => setIsDepositModalOpen(false)}
+                    onClick={() => {
+                      setIsDepositModalOpen(false);
+                      setDepositError(null);
+                    }}
                     className="h-9 px-4 rounded-md bg-white border border-[var(--vt-color-border-default,#E2E0EC)] text-xs font-bold text-[var(--vt-color-neutral-600,#5E5A7D)] hover:bg-[var(--vt-color-neutral-50,#F7F7FA)] cursor-pointer"
                   >
                     Cancel
@@ -1560,14 +1692,14 @@ export function ProjectTransactionsPage({ projectId = "proj-lekki" }: ProjectTra
                   <button
                     type="button"
                     onClick={handleExecuteDeposit}
-                    disabled={depositStep === "confirming"}
-                    className="h-9 px-4 rounded-md bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold cursor-pointer shadow-2xs transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
+                    disabled={depositStep === "confirming" || mainWalletBalance < 100}
+                    className="h-9 px-4 rounded-md bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold cursor-pointer shadow-2xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
                   >
-                    {depositStep === "confirming" ? (
-                      <span>Verifying Transfer...</span>
-                    ) : (
-                      <span>Confirm Deposit</span>
-                    )}
+                    <span>
+                      {depositStep === "confirming"
+                        ? "Transferring..."
+                        : "Transfer to Project Escrow"}
+                    </span>
                   </button>
                 </div>
               </>
@@ -1577,11 +1709,27 @@ export function ProjectTransactionsPage({ projectId = "proj-lekki" }: ProjectTra
                   <IconCheck className="w-6 h-6" />
                 </div>
                 <h3 className="text-base font-black text-[var(--vt-color-indigo-900,#261A66)]">
-                  Deposit Received & Escrow Credited!
+                  {lastTransferReceipt?.source === "wallet"
+                    ? "Project Account Funded!"
+                    : "Paystack Deposit Verified!"}
                 </h3>
+                {lastTransferReceipt && (
+                  <div
+                    className="text-xl font-black text-[var(--vt-color-orange-600,#D84C0B)]"
+                    style={{ fontFeatureSettings: "'tnum' 1" }}
+                  >
+                    ₦{lastTransferReceipt.amountNaira.toLocaleString("en-NG")}
+                  </div>
+                )}
                 <p className="text-xs text-[var(--vt-color-neutral-600,#5E5A7D)]">
-                  Your funds are now safe in your dedicated project vault. They have been credited to your transaction history below and are ready for upcoming stage disbursements.
+                  Funds are now locked in <strong>{project.title}</strong>&apos;s escrow vault (Project Balance:{" "}
+                  <strong>₦{projectEscrowBalance.toLocaleString("en-NG")}</strong>) and ready for stage approvals.
                 </p>
+                {lastTransferReceipt?.reference && (
+                  <span className="px-3 py-1 rounded-md bg-[#F7F7FA] border border-[#E2E0EC] text-[11px] font-bold text-[#261A66]">
+                    Ref: {lastTransferReceipt.reference}
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => {

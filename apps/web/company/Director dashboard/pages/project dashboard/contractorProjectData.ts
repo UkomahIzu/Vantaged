@@ -1253,11 +1253,22 @@ export function saveProjectKey<T>(projectId: string, section: string, value: T):
   const fullKey = `vantaged_cproj_${section}_${canonicalId}`;
   try {
     localStorage.setItem(fullKey, JSON.stringify(value));
-    pushProjectStateToBackend({ [fullKey]: value });
     if (section === "stages" && Array.isArray(value)) {
-      syncContractorStagesToOwner(canonicalId, value as unknown as ContractorProjectStage[]);
-    } else if (section === "team" && Array.isArray(value)) {
-      syncContractorTeamToOwner(canonicalId, value as unknown as ContractorSiteMember[]);
+      const mappedOwnerStages = syncContractorStagesToOwner(
+        canonicalId,
+        value as unknown as ContractorProjectStage[],
+        { skipBackendPush: true }
+      );
+      // Push BOTH contractor and owner stages in ONE atomic PUT /api/project-state
+      pushProjectStateToBackend({
+        [fullKey]: value,
+        [`vantaged_stages_${canonicalId}`]: mappedOwnerStages,
+      });
+    } else {
+      pushProjectStateToBackend({ [fullKey]: value });
+      if (section === "team" && Array.isArray(value)) {
+        syncContractorTeamToOwner(canonicalId, value as unknown as ContractorSiteMember[]);
+      }
     }
     broadcastPortalSync();
   } catch {}

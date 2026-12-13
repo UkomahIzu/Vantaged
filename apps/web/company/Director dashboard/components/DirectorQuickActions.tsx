@@ -4,8 +4,9 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 import { VantagedSelect } from "../../../client/Owner dashboard/components/VantagedSelect";
-import { openFloatingProjectChat } from "../../../client/Owner dashboard/components/DraggableChatWindow";
+import { openFloatingProjectChat } from "../../../shared/floatingChatEvents";
 import { uploadFileToVantagedStorage } from "../../../shared/vantagedMedia";
 import {
   IconArrowLeft,
@@ -46,7 +47,10 @@ import {
   readCompanySentRequests,
   saveCompanySentRequests,
 } from "../../../shared/vantagedSyncBridge";
-import { AddTeamMemberModal } from "./AddTeamMemberModal";
+const AddTeamMemberModal = dynamic(
+  () => import("./AddTeamMemberModal").then((m) => m.AddTeamMemberModal),
+  { ssr: false }
+);
 
 export interface DirectorQuickActionItem {
   id: string;
@@ -820,16 +824,18 @@ export function DirectorQuickActions() {
         })}
       </div>
 
-      {/* Invite Staff & Crew Modal (shared with Team & Crew page, portaled above navbar) */}
-      <AddTeamMemberModal
-        isOpen={isInviteStaffOpen}
-        onClose={() => setIsInviteStaffOpen(false)}
-        onCreated={(created) => {
-          showToast(
-            `Created login for ${created.name} (${created.email}) and added to Team & Crew!`
-          );
-        }}
-      />
+      {/* Invite Staff & Crew Modal (lazy-loaded, portaled above navbar) */}
+      {isInviteStaffOpen && (
+        <AddTeamMemberModal
+          isOpen={isInviteStaffOpen}
+          onClose={() => setIsInviteStaffOpen(false)}
+          onCreated={(created) => {
+            showToast(
+              `Created login for ${created.name} (${created.email}) and added to Team & Crew!`
+            );
+          }}
+        />
+      )}
 
       {/* All remaining popups portaled to document.body so they sit cleanly IN FRONT of the navigation bar */}
       {mounted &&

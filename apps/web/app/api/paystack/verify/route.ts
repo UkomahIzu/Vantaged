@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import { listPortalStoreByPrefix, writePortalStore } from "@vantaged/db";
 import { verifyPaystackTransaction } from "../../../../lib/paystack";
 import { readDbJson, writeDbJson } from "../../../../lib/localDb";
+import {
+  creditMainWalletFromPaystack,
+  creditProjectEscrowFromPaystack,
+  resolveOwnerIdByEmail,
+} from "../../../../lib/ownerWallet";
 import type { StoredPaymentRecord } from "../initialize/route";
 
 export const dynamic = "force-dynamic";
@@ -71,8 +76,39 @@ async function applyVerifiedPaymentEffect(payment: StoredPaymentRecord) {
     }
   }
 
-  // 3. Project Escrow Deposit → record in project-state + notify Company
+  // 3. Main Vantaged Wallet Deposit → credit Owner's Main Vantaged Account in Postgres
+  if (payment.purpose === "wallet_deposit") {
+    const ownerId =
+      (typeof meta.ownerId === "string" && meta.ownerId.trim()) ||
+      (await resolveOwnerIdByEmail(payment.email));
+    if (ownerId) {
+      await creditMainWalletFromPaystack({
+        ownerId,
+        ownerEmail: payment.email,
+        amountNaira: payment.amountNaira,
+        reference: payment.reference,
+        channel: payment.channel || "paystack",
+      });
+    }
+  }
+
+  // 4. Direct Project Escrow Deposit → credit Project Escrow balance + record in project-state + notify Company
   if (payment.purpose === "escrow_deposit" && meta.projectId) {
+    const ownerId =
+      (typeof meta.ownerId === "string" && meta.ownerId.trim()) ||
+      (await resolveOwnerIdByEmail(payment.email));
+    if (ownerId) {
+      await creditProjectEscrowFromPaystack({
+        ownerId,
+        ownerEmail: payment.email,
+        projectId: String(meta.projectId),
+        projectTitle: meta.projectTitle || "Project Escrow",
+        amountNaira: payment.amountNaira,
+        reference: payment.reference,
+        channel: payment.channel || "paystack",
+      });
+    }
+
     const state = await readDbJson<Record<string, any>>("project-state.json", {});
     const escrowKey = `vantaged_escrow_ledger_${meta.projectId}`;
     const existingLedger: any[] = Array.isArray(state[escrowKey])

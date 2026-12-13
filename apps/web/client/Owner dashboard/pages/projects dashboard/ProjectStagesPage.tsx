@@ -29,6 +29,32 @@ export function ProjectStagesPage({ projectId = "proj-lekki" }: ProjectStagesPag
   const storageKey = `vantaged_stages_${projectId}`;
 
   const [stages, setStages] = useState<ProjectStage[]>(project.stages);
+  const [projectEscrowBalance, setProjectEscrowBalance] = useState<number | null>(null);
+  const [mainWalletBalance, setMainWalletBalance] = useState<number>(0);
+  const [isApprovingStage, setIsApprovingStage] = useState(false);
+  const [approveError, setApproveError] = useState<string | null>(null);
+
+  const fetchWalletBalance = async () => {
+    try {
+      const res = await fetch(
+        `/api/wallet?projectId=${encodeURIComponent(projectId)}`,
+        { cache: "no-store", credentials: "same-origin" }
+      );
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json?.success && json?.data) {
+        setProjectEscrowBalance(Number(json.data.projectBalanceNaira ?? 0));
+        setMainWalletBalance(Number(json.data.mainBalanceNaira ?? 0));
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    void fetchWalletBalance();
+    const onFocus = () => void fetchWalletBalance();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [projectId]);
 
   useEffect(() => {
     const syncStages = () => {
@@ -46,13 +72,35 @@ export function ProjectStagesPage({ projectId = "proj-lekki" }: ProjectStagesPag
     };
 
     syncStages();
+
+    // Immediately pull freshest stage state from Postgres (so Contractor "Ready for Review" submissions show up right away)
+    const pullFromBackend = async () => {
+      try {
+        const res = await fetch(
+          `/api/project-state?key=${encodeURIComponent(storageKey)}`,
+          { cache: "no-store", credentials: "same-origin" }
+        );
+        if (!res.ok) return;
+        const json = await res.json();
+        if (json?.success && Array.isArray(json.data) && json.data.length > 0) {
+          setStages(json.data);
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(json.data));
+          } catch {}
+        }
+      } catch {}
+    };
+    void pullFromBackend();
+
     window.addEventListener(SHARED_SYNC_EVENT, syncStages);
     window.addEventListener(CONTRACTOR_SYNC_EVENT, syncStages);
     window.addEventListener("storage", syncStages);
+    window.addEventListener("focus", pullFromBackend);
     return () => {
       window.removeEventListener(SHARED_SYNC_EVENT, syncStages);
       window.removeEventListener(CONTRACTOR_SYNC_EVENT, syncStages);
       window.removeEventListener("storage", syncStages);
+      window.removeEventListener("focus", pullFromBackend);
     };
   }, [storageKey, project.stages]);
 
@@ -91,33 +139,84 @@ export function ProjectStagesPage({ projectId = "proj-lekki" }: ProjectStagesPag
   const isCompleted = stages.length > 0 && (approvedCount === stages.length || project.verifiedProgress >= 100 || project.status === "Completed");
   const progressPercent = isCompleted ? 100 : stages.length > 0 ? Math.round((approvedCount / stages.length) * 100) : 0;
 
-  const handleApproveCurrentStage = () => {
+  const handleApproveCurrentStage = async () => {
     if (!selectedStage) return;
-    const ownerName = getOwnerSession()?.fullName || "Property Owner";
-    const next = stages.map((s) => {
-      if (s.id === selectedStage.id) {
-        return {
-          ...s,
-          status: "Approved" as const,
-          completedDate: "Today",
-          verifiedBy: `${ownerName} (Owner)`,
-        };
-      }
-      return s;
-    });
-    persistStages(next);
-    syncOwnerStageDecisionToContractor({
-      projectId,
-      stageId: selectedStage.id,
-      stageNumber: selectedStage.stageNumber,
-      stageTitle: selectedStage.title,
-      decision: "APPROVED",
-      ownerName: `${ownerName} (Owner)`,
-    });
-    if (next.every((s) => s.status === "Approved")) {
-      markProjectAsCompleted(projectId);
+    if (String(selectedStage.status || "").trim().toLowerCase() !== "ready for review") {
+      return;
     }
-    setIsApproveSuccess(true);
+    setApproveError(null);
+    setIsApprovingStage(true);
+    const ownerName = getOwnerSession()?.fullName || "Property Owner";
+
+    // Atomic server-side decision (enforces Project Escrow Balance + updates Owner & Company stages in Postgres)
+    try {
+      const res = await fetch("/api/stages/decision", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          projectId,
+          stageId: selectedStage.id,
+          stageNumber: selectedStage.stageNumber,
+          decision: "APPROVED",
+          ownerName,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        if (typeof json?.availableBalanceNaira === "number") {
+          setProjectEscrowBalance(json.availableBalanceNaira);
+        }
+        setApproveError(
+          json?.error ||
+            "Could not approve stage. Ensure your project escrow account is funded."
+        );
+        setIsApprovingStage(false);
+        return;
+      }
+
+      if (typeof json.data?.remainingProjectBalanceNaira === "number") {
+        setProjectEscrowBalance(json.data.remainingProjectBalanceNaira);
+      }
+
+      const targetIdx = stages.findIndex((s) => s.id === selectedStage.id);
+      const next = Array.isArray(json.data?.ownerStages)
+        ? json.data.ownerStages
+        : stages.map((s, idx) => {
+            if (s.id === selectedStage.id) {
+              return {
+                ...s,
+                status: "Approved" as const,
+                ballInCourt: "Completed" as const,
+                completedDate: "Today",
+                verifiedBy: `${ownerName} (Owner)`,
+              };
+            }
+            if (idx === targetIdx + 1 && s.status === "Scheduled") {
+              return { ...s, status: "In Progress" as const, ballInCourt: "Contractor" as const };
+            }
+            return s;
+          });
+
+      persistStages(next);
+
+      syncOwnerStageDecisionToContractor({
+        projectId,
+        stageId: selectedStage.id,
+        stageNumber: selectedStage.stageNumber,
+        stageTitle: selectedStage.title,
+        decision: "APPROVED",
+        ownerName: `${ownerName} (Owner)`,
+      });
+      if (next.every((s: any) => s.status === "Approved")) {
+        markProjectAsCompleted(projectId);
+      }
+      setIsApproveSuccess(true);
+    } catch {
+      setApproveError("Network error while verifying escrow balance & approving stage.");
+    } finally {
+      setIsApprovingStage(false);
+    }
   };
 
   return (
@@ -374,8 +473,43 @@ export function ProjectStagesPage({ projectId = "proj-lekki" }: ProjectStagesPag
                     <span className="text-[10px] font-bold uppercase text-[var(--vt-color-orange-800,#8F320D)] block">Payment to release</span>
                     <span className="text-lg font-black text-[var(--vt-color-orange-900,#722306)]">{formatNaira(selectedStage.trancheAmount)}</span>
                   </div>
-                  <span className="text-xs font-semibold text-[var(--vt-color-orange-700,#B33C08)]">Paid to builder</span>
+                  <div className="text-right">
+                    <span className="text-[10px] font-bold uppercase text-[var(--vt-color-neutral-500,#7C7894)] block">Project Escrow Balance</span>
+                    <span
+                      className={`text-sm font-black ${
+                        projectEscrowBalance !== null && projectEscrowBalance < selectedStage.trancheAmount
+                          ? "text-rose-700"
+                          : "text-[var(--vt-color-green-700,#1F6B3E)]"
+                      }`}
+                    >
+                      {projectEscrowBalance === null ? "Checking..." : formatNaira(projectEscrowBalance)}
+                    </span>
+                  </div>
                 </div>
+
+                {(approveError ||
+                  (projectEscrowBalance !== null &&
+                    projectEscrowBalance < selectedStage.trancheAmount)) && (
+                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex flex-col gap-2">
+                    <p className="font-bold">
+                      {approveError ||
+                        `Insufficient cash in this project's escrow account. You need ${formatNaira(
+                          selectedStage.trancheAmount
+                        )}, but only ${formatNaira(projectEscrowBalance || 0)} is currently funded in this project.`}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-rose-700">
+                        Main Vantaged Account: <strong>{formatNaira(mainWalletBalance)}</strong>
+                      </span>
+                      <Link
+                        href={`/owner/projects/${project.id}/transactions`}
+                        className="px-3 py-1.5 rounded-lg bg-[#EF5F18] hover:bg-[#D84C0B] text-white text-[11px] font-bold transition-colors"
+                      >
+                        Fund Project Account →
+                      </Link>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-col gap-1.5 text-xs">
                   <span className="font-bold text-[var(--vt-color-indigo-900,#261A66)]">Checklist:</span>
@@ -394,6 +528,7 @@ export function ProjectStagesPage({ projectId = "proj-lekki" }: ProjectStagesPag
                     type="button"
                     onClick={() => {
                       setSelectedStage(null);
+                      setApproveError(null);
                       router.push(`/owner/projects/${project.id}/disputes`);
                     }}
                     className="text-xs font-bold text-[var(--vt-color-rose-600,#E11D48)] hover:underline cursor-pointer"
@@ -403,17 +538,25 @@ export function ProjectStagesPage({ projectId = "proj-lekki" }: ProjectStagesPag
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setSelectedStage(null)}
+                      onClick={() => {
+                        setSelectedStage(null);
+                        setApproveError(null);
+                      }}
                       className="h-9 px-4 rounded-md bg-white border border-[var(--vt-color-border-default,#E2E0EC)] text-xs font-bold text-[var(--vt-color-neutral-600,#5E5A7D)] hover:bg-[var(--vt-color-neutral-50,#F7F7FA)] cursor-pointer"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
+                      disabled={
+                        isApprovingStage ||
+                        (projectEscrowBalance !== null &&
+                          projectEscrowBalance < selectedStage.trancheAmount)
+                      }
                       onClick={handleApproveCurrentStage}
-                      className="h-9 px-4 rounded-md bg-[var(--vt-color-green-600,#248246)] hover:bg-[var(--vt-color-green-700,#1F6B3E)] text-white text-xs font-bold cursor-pointer shadow-2xs transition-colors"
+                      className="h-9 px-4 rounded-md bg-[var(--vt-color-green-600,#248246)] hover:bg-[var(--vt-color-green-700,#1F6B3E)] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer shadow-2xs transition-colors"
                     >
-                      Approve & Pay Builder
+                      {isApprovingStage ? "Releasing Funds..." : "Approve & Pay Builder"}
                     </button>
                   </div>
                 </div>

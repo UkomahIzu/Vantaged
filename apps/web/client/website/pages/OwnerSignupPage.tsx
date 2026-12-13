@@ -204,7 +204,7 @@ export function OwnerSignupPage() {
   const [projectVolume, setProjectVolume] = useState("1 - 3 Active Projects");
 
   // Owner Representative specific (Link Code only):
-  const [ownerInviteCode, setOwnerInviteCode] = useState("VTG-REP-9042");
+  const [ownerInviteCode, setOwnerInviteCode] = useState("");
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -220,6 +220,43 @@ export function OwnerSignupPage() {
     e.preventDefault();
     setAuthError(null);
     setIsSubmitting(true);
+
+    // Role 3: Owner Representative MUST claim a real Link Code from their Property Owner
+    if (selectedRole === "OWNER_REP") {
+      const cleanedCode = ownerInviteCode.trim().toUpperCase();
+      if (!cleanedCode) {
+        setIsSubmitting(false);
+        setAuthError("Please enter the Representative Link Code issued by your Property Owner.");
+        return;
+      }
+
+      try {
+        const res = await fetch(`/api/client-reps/${encodeURIComponent(cleanedCode)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({
+            fullName: fullName.trim(),
+            email: email.trim().toLowerCase(),
+            phone: `${countryCode} ${phoneNumber}`.trim(),
+            password,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json?.success) {
+          setIsSubmitting(false);
+          setAuthError(json?.error || "Invalid or expired Representative Link Code.");
+          return;
+        }
+        setIsSubmitting(false);
+        setIsSubmitted(true);
+        return;
+      } catch {
+        setIsSubmitting(false);
+        setAuthError("Could not reach Vantaged server. Please try again.");
+        return;
+      }
+    }
 
     const res = await signUpOwner({
       fullName,
@@ -371,10 +408,14 @@ export function OwnerSignupPage() {
                 </p>
                 <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
                   <a
-                    href="/owner/dashboard"
+                    href={selectedRole === "OWNER_REP" ? "/rep/dashboard" : "/owner/dashboard"}
                     className="w-full sm:w-auto h-11 px-6 text-xs font-bold rounded-md text-white bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] transition-all cursor-pointer font-sans shadow-sm flex items-center justify-center gap-1.5"
                   >
-                    <span>Proceed to Owner Dashboard</span>
+                    <span>
+                      {selectedRole === "OWNER_REP"
+                        ? "Proceed to Representative Dashboard"
+                        : "Proceed to Owner Dashboard"}
+                    </span>
                     <span>→</span>
                   </a>
                   <button
@@ -792,7 +833,7 @@ export function OwnerSignupPage() {
                               const sanitized = e.target.value.replace(/[^a-zA-Z0-9\-]/g, "").toUpperCase().slice(0, 20);
                               setOwnerInviteCode(sanitized);
                             }}
-                            placeholder="e.g. REP-8924-XK"
+                            placeholder="e.g. VTG-REP-XXXX-XXXX"
                             className="w-full bg-transparent text-xs sm:text-sm font-medium text-[var(--vt-color-indigo-900,#261A66)] placeholder:text-[#A3A0B8] outline-none font-sans tracking-wider"
                           />
                         </div>

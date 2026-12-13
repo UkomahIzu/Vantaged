@@ -8,8 +8,10 @@ export interface PaystackCheckoutParams {
     | "owner_extra_slots"
     | "company_plan"
     | "company_extra_slots"
+    | "wallet_deposit"
     | "escrow_deposit";
   callbackPath: string;
+  channels?: string[];
   metadata?: Record<string, any>;
 }
 

@@ -35,6 +35,12 @@ export function ContractorAuthGuard({ children }: { children: React.ReactNode })
     };
 
     const verify = async (forceHydrate = true) => {
+      // Cache-first (stale-while-revalidate): render immediately if local session exists
+      // (middleware already verified the HTTP-only cookie on the server), then revalidate in background.
+      if (getContractorSession()) {
+        setStatus("authenticated");
+      }
+
       const { session, status: accountStatus } = await verifyContractorSessionWithServer();
       if (accountStatus === "SUSPENDED") {
         signOutContractor();
@@ -49,7 +55,7 @@ export function ContractorAuthGuard({ children }: { children: React.ReactNode })
       }
 
       setStatus("authenticated");
-      await hydrateThrottled(forceHydrate);
+      void hydrateThrottled(forceHydrate);
     };
 
     verify(true);

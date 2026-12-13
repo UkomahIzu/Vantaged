@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
-import { readDbJson, writeDbJson } from "../../../lib/localDb";
+import { prisma } from "@vantaged/db";
+import { readDbJson } from "../../../lib/localDb";
+import { autoVerifyExpiredBuilderConfirmations } from "../../../lib/stagePayoutSync";
 
 export const dynamic = "force-dynamic";
 
 const FILE = "project-state.json";
+const STORE_KEY = "project-state";
 
 export async function OPTIONS() {
   return new NextResponse(null, { status: 204 });
@@ -14,6 +17,24 @@ export async function GET(request: Request) {
   const key = searchParams.get("key");
   const prefix = searchParams.get("prefix");
   const store = await readDbJson<Record<string, any>>(FILE, {});
+
+  // Automatically verify any disbursed payments whose 3-day builder confirmation SLA has elapsed
+  const autoVerify = autoVerifyExpiredBuilderConfirmations(store);
+  if (autoVerify.mutated) {
+    try {
+      const serialized = JSON.stringify(autoVerify.patch);
+      await prisma.$executeRaw`
+        INSERT INTO "PortalStore" ("key", "data", "updatedAt")
+        VALUES (${STORE_KEY}, ${serialized}::jsonb, NOW())
+        ON CONFLICT ("key")
+        DO UPDATE SET
+          "data" = COALESCE("PortalStore"."data", '{}'::jsonb) || ${serialized}::jsonb,
+          "updatedAt" = NOW()
+      `;
+    } catch {
+      // non-blocking
+    }
+  }
 
   if (key) {
     return NextResponse.json({ success: true, data: store[key] ?? null });
@@ -32,12 +53,12 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   try {
     const body = await request.json();
-    const store = await readDbJson<Record<string, any>>(FILE, {});
+    let patchEntries: Record<string, any>;
 
     if (body?.entries && typeof body.entries === "object") {
-      Object.assign(store, body.entries);
+      patchEntries = body.entries;
     } else if (body?.key) {
-      store[String(body.key)] = body.value;
+      patchEntries = { [String(body.key)]: body.value };
     } else {
       return NextResponse.json(
         { success: false, error: "Provide { key, value } or { entries }." },
@@ -45,7 +66,18 @@ export async function PUT(request: Request) {
       );
     }
 
-    await writeDbJson(FILE, store);
+    // Atomic Postgres JSONB merge (`||`) so concurrent PUTs for different keys
+    // (e.g. contractor stages + owner stages) NEVER clobber each other!
+    const serialized = JSON.stringify(patchEntries);
+    await prisma.$executeRaw`
+      INSERT INTO "PortalStore" ("key", "data", "updatedAt")
+      VALUES (${STORE_KEY}, ${serialized}::jsonb, NOW())
+      ON CONFLICT ("key")
+      DO UPDATE SET
+        "data" = COALESCE("PortalStore"."data", '{}'::jsonb) || ${serialized}::jsonb,
+        "updatedAt" = NOW()
+    `;
+
     return NextResponse.json({ success: true });
   } catch (err) {
     console.error("[api/project-state] PUT error:", err);

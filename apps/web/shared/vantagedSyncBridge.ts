@@ -916,41 +916,32 @@ export function markConversationRead(
  * Pulls latest projects, incoming company requests, notifications, conversations,
  * and shared project state from backend APIs into the Owner's live view.
  */
+let ownerHydrateInFlight: Promise<void> | null = null;
+
 export async function hydrateOwnerPortalFromBackend(): Promise<void> {
   if (typeof window === "undefined") return;
   const session = getOwnerSession();
   if (!session?.userId) return;
+  if (ownerHydrateInFlight) return ownerHydrateInFlight;
 
-  try {
-    const [projRes, reqRes, notifRes, convRes, stateRes] = await Promise.all([
-      fetch(`/api/projects?ownerId=${encodeURIComponent(session.userId)}`, { cache: "no-store" })
-        .then((r) => r.json())
-        .catch(() => null),
-      fetch(
-        `/api/project-requests?direction=company_to_owner&ownerIdentifier=${encodeURIComponent(
-          session.email
-        )}`,
-        { cache: "no-store" }
-      )
-        .then((r) => r.json())
-        .catch(() => null),
-      fetch(
-        `/api/notifications?recipientType=owner&recipientId=${encodeURIComponent(
+  const task = (async () => {
+    try {
+      const bootRes = await fetch(
+        `/api/portal/bootstrap?role=owner&userId=${encodeURIComponent(
           session.userId
-        )}&recipientEmail=${encodeURIComponent(session.email)}`,
-        { cache: "no-store" }
+        )}&email=${encodeURIComponent(session.email || "")}`,
+        { cache: "no-store", credentials: "same-origin" }
       )
-        .then((r) => r.json())
-        .catch(() => null),
-      fetch(`/api/conversations?ownerId=${encodeURIComponent(session.userId)}`, {
-        cache: "no-store",
-      })
-        .then((r) => r.json())
-        .catch(() => null),
-      fetch("/api/project-state", { cache: "no-store" })
-        .then((r) => r.json())
-        .catch(() => null),
-    ]);
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+
+      if (!bootRes?.success || !bootRes.data) return;
+
+      const projRes = { success: true, data: bootRes.data.projects };
+      const reqRes = { success: true, data: bootRes.data.requests };
+      const notifRes = { success: true, data: bootRes.data.notifications };
+      const convRes = { success: true, data: bootRes.data.conversations };
+      const stateRes = { success: true, data: bootRes.data.projectState };
 
     let changed = false;
     const syncKey = (key: string, nextValue: any) => {
@@ -1005,57 +996,48 @@ export async function hydrateOwnerPortalFromBackend(): Promise<void> {
     }
   } catch {
     // ignore transient fetch errors
+  } finally {
+    ownerHydrateInFlight = null;
   }
+  })();
+
+  ownerHydrateInFlight = task;
+  return task;
 }
+
+let contractorHydrateInFlight: Promise<void> | null = null;
 
 /**
  * Pulls latest projects, owner briefs, notifications, conversations,
- * and shared project state from backend APIs into the Company's live view.
+ * and shared project state from backend APIs into the Company's live view
+ * via a single batched bootstrap request.
  */
 export async function hydrateContractorPortalFromBackend(): Promise<void> {
   if (typeof window === "undefined") return;
   const session = getContractorSession();
   if (!session?.userId) return;
+  if (contractorHydrateInFlight) return contractorHydrateInFlight;
 
-  try {
-    const [projRes, briefRes, notifRes, convRes, stateRes] = await Promise.all([
-      fetch(
-        `/api/projects?companyId=${encodeURIComponent(
+  const task = (async () => {
+    try {
+      const bootRes = await fetch(
+        `/api/portal/bootstrap?role=contractor&userId=${encodeURIComponent(
           session.userId
-        )}&companyName=${encodeURIComponent(session.companyName || "")}`,
-        {
-          cache: "no-store",
-        }
+        )}&email=${encodeURIComponent(session.email || "")}&companyName=${encodeURIComponent(
+          session.companyName || ""
+        )}`,
+        { cache: "no-store", credentials: "same-origin" }
       )
-        .then((r) => r.json())
-        .catch(() => null),
-      fetch(
-        `/api/project-requests?direction=owner_to_company&companyId=${encodeURIComponent(
-          session.userId
-        )}&companyName=${encodeURIComponent(session.companyName)}`,
-        { cache: "no-store" }
-      )
-        .then((r) => r.json())
-        .catch(() => null),
-      fetch(
-        `/api/notifications?recipientType=company&recipientId=${encodeURIComponent(
-          session.userId
-        )}&recipientEmail=${encodeURIComponent(
-          session.email
-        )}&recipientCompanyName=${encodeURIComponent(session.companyName || "")}`,
-        { cache: "no-store" }
-      )
-        .then((r) => r.json())
-        .catch(() => null),
-      fetch(`/api/conversations?companyId=${encodeURIComponent(session.userId)}`, {
-        cache: "no-store",
-      })
-        .then((r) => r.json())
-        .catch(() => null),
-      fetch("/api/project-state", { cache: "no-store" })
-        .then((r) => r.json())
-        .catch(() => null),
-    ]);
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+
+      if (!bootRes?.success || !bootRes.data) return;
+
+      const projRes = { success: true, data: bootRes.data.projects };
+      const briefRes = { success: true, data: bootRes.data.requests };
+      const notifRes = { success: true, data: bootRes.data.notifications };
+      const convRes = { success: true, data: bootRes.data.conversations };
+      const stateRes = { success: true, data: bootRes.data.projectState };
 
     let changed = false;
     const syncKey = (key: string, nextValue: any) => {
@@ -1111,7 +1093,13 @@ export async function hydrateContractorPortalFromBackend(): Promise<void> {
     }
   } catch {
     // ignore transient fetch errors
+  } finally {
+    contractorHydrateInFlight = null;
   }
+  })();
+
+  contractorHydrateInFlight = task;
+  return task;
 }
 
 /**
@@ -1154,9 +1142,10 @@ export function syncContractorStagesToOwner(
       timestamp: string;
       isCompany: boolean;
     }>;
-  }>
-): void {
-  if (typeof window === "undefined") return;
+  }>,
+  options?: { skipBackendPush?: boolean }
+): any[] {
+  if (typeof window === "undefined") return [];
   const canonicalId = normalizeCanonicalProjectId(projectId);
   const ownerKey = `vantaged_stages_${canonicalId}`;
 
@@ -1225,7 +1214,9 @@ export function syncContractorStagesToOwner(
     });
 
     localStorage.setItem(ownerKey, JSON.stringify(mapped));
-    pushProjectStateToBackend({ [ownerKey]: mapped });
+    if (!options?.skipBackendPush) {
+      pushProjectStateToBackend({ [ownerKey]: mapped });
+    }
 
     // Notify owner if any stage newly transitioned to Ready for Review
     const newlyReady = contractorStages.find((cs) => {
@@ -1233,7 +1224,7 @@ export function syncContractorStagesToOwner(
       const prevOwner = existingOwnerStages.find(
         (os: any) => os.stageNumber === cs.order || os.id === cs.id
       );
-      return prevOwner && prevOwner.status !== "Ready for Review";
+      return !prevOwner || prevOwner.status !== "Ready for Review";
     });
 
     if (newlyReady) {
@@ -1246,8 +1237,9 @@ export function syncContractorStagesToOwner(
         linkUrl: `/owner/projects/${canonicalId}/stages`,
       });
     }
+    return mapped;
   } catch {
-    // ignore storage errors
+    return [];
   }
 }
 

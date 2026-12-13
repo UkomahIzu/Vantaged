@@ -64,7 +64,32 @@ export function ProjectStageDetailPage({
   // Approval & Rejection modals
   const [isApproveModalOpen, setIsApproveModalOpen] = useState(false);
   const [isApprovedSuccess, setIsApprovedSuccess] = useState(false);
+  const [isApprovingStage, setIsApprovingStage] = useState(false);
+  const [approveError, setApproveError] = useState<string | null>(null);
+  const [projectEscrowBalance, setProjectEscrowBalance] = useState<number | null>(null);
+  const [mainWalletBalance, setMainWalletBalance] = useState<number>(0);
   const [isRejectModalOpen, setIsRejectModalOpen] = useState(false);
+
+  useEffect(() => {
+    const loadWallet = async () => {
+      try {
+        const res = await fetch(
+          `/api/wallet?projectId=${encodeURIComponent(projectId)}`,
+          { cache: "no-store", credentials: "same-origin" }
+        );
+        if (!res.ok) return;
+        const json = await res.json();
+        if (json?.success && json?.data) {
+          setProjectEscrowBalance(Number(json.data.projectBalanceNaira ?? 0));
+          setMainWalletBalance(Number(json.data.mainBalanceNaira ?? 0));
+        }
+      } catch {}
+    };
+    void loadWallet();
+    const onFocus = () => void loadWallet();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [projectId]);
   const [failedChecklistIds, setFailedChecklistIds] = useState<string[]>([]);
   const [rejectionComment, setRejectionComment] = useState("");
   const [isRejectSuccess, setIsRejectSuccess] = useState(false);
@@ -111,14 +136,34 @@ export function ProjectStageDetailPage({
       } catch {}
     };
 
+    const pullFreshFromBackend = async () => {
+      try {
+        const res = await fetch(
+          `/api/project-state?key=${encodeURIComponent(`vantaged_stages_${projectId}`)}`,
+          { cache: "no-store", credentials: "same-origin" }
+        );
+        if (!res.ok) return;
+        const json = await res.json();
+        if (json?.success && Array.isArray(json.data) && json.data.length > 0) {
+          try {
+            localStorage.setItem(`vantaged_stages_${projectId}`, JSON.stringify(json.data));
+          } catch {}
+          syncStageAndComments();
+        }
+      } catch {}
+    };
+
     syncStageAndComments();
+    void pullFreshFromBackend();
     window.addEventListener(SHARED_SYNC_EVENT, syncStageAndComments);
     window.addEventListener(CONTRACTOR_SYNC_EVENT, syncStageAndComments);
     window.addEventListener("storage", syncStageAndComments);
+    window.addEventListener("focus", pullFreshFromBackend);
     return () => {
       window.removeEventListener(SHARED_SYNC_EVENT, syncStageAndComments);
       window.removeEventListener(CONTRACTOR_SYNC_EVENT, syncStageAndComments);
       window.removeEventListener("storage", syncStageAndComments);
+      window.removeEventListener("focus", pullFreshFromBackend);
     };
   }, [projectId, stageId, commentsStorageKey, project.stages]);
 
@@ -177,54 +222,106 @@ export function ProjectStageDetailPage({
     setNewCommentText("");
   };
 
-  const handleApproveStage = () => {
+  const handleApproveStage = async () => {
+    if (String(stage.status || "").trim().toLowerCase() !== "ready for review") {
+      return;
+    }
+    setApproveError(null);
+    setIsApprovingStage(true);
     const ownerName = getOwnerSession()?.fullName || "Property Owner";
     const currentStage = stage;
-    const updatedStage: ProjectStage = {
-      ...currentStage,
-      status: "Approved",
-      ballInCourt: "Completed",
-      completedDate: "Today",
-      verifiedBy: `${ownerName} (Owner)`,
-    };
 
-    setIsApprovedSuccess(true);
-    setStage(updatedStage);
-
-    // Run side effects outside of setState updater to avoid updating other components during render
-    if (typeof window !== "undefined") {
-      try {
-        const stagesKey = `vantaged_stages_${projectId}`;
-        const saved = localStorage.getItem(stagesKey);
-        const currentStages: ProjectStage[] = saved ? JSON.parse(saved) : project.stages;
-        const nextStages = currentStages.map((s) =>
-          s.id === stageId
-            ? {
-                ...s,
-                status: "Approved" as const,
-                completedDate: "Today",
-                verifiedBy: `${ownerName} (Owner)`,
-              }
-            : s
-        );
-        localStorage.setItem(stagesKey, JSON.stringify(nextStages));
-        syncOwnerStageDecisionToContractor({
+    // Atomic server-side decision (enforces Project Escrow Balance BEFORE approving!)
+    try {
+      const res = await fetch("/api/stages/decision", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
           projectId,
           stageId,
           stageNumber: currentStage.stageNumber,
-          stageTitle: currentStage.title,
           decision: "APPROVED",
-          ownerName: `${ownerName} (Owner)`,
-        });
-        if (nextStages.every((s) => s.status === "Approved")) {
-          markProjectAsCompleted(projectId);
+          ownerName,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        if (typeof json?.availableBalanceNaira === "number") {
+          setProjectEscrowBalance(json.availableBalanceNaira);
         }
-        window.dispatchEvent(new Event("vantaged_storage_update"));
-      } catch {}
+        setApproveError(
+          json?.error ||
+            "Insufficient project escrow balance. Please transfer funds to this project first."
+        );
+        setIsApprovingStage(false);
+        return;
+      }
+
+      if (typeof json.data?.remainingProjectBalanceNaira === "number") {
+        setProjectEscrowBalance(json.data.remainingProjectBalanceNaira);
+      }
+
+      const updatedStage: ProjectStage = {
+        ...currentStage,
+        status: "Approved",
+        ballInCourt: "Completed",
+        completedDate: "Today",
+        verifiedBy: `${ownerName} (Owner)`,
+      };
+
+      setStage(updatedStage);
+      setIsApprovedSuccess(true);
+
+      if (typeof window !== "undefined") {
+        try {
+          const stagesKey = `vantaged_stages_${projectId}`;
+          const nextStages: ProjectStage[] = Array.isArray(json.data?.ownerStages)
+            ? json.data.ownerStages
+            : (() => {
+                const saved = localStorage.getItem(stagesKey);
+                const currentStages: ProjectStage[] = saved ? JSON.parse(saved) : project.stages;
+                const targetIdx = currentStages.findIndex((s) => s.id === stageId);
+                return currentStages.map((s, idx) =>
+                  s.id === stageId
+                    ? {
+                        ...s,
+                        status: "Approved" as const,
+                        ballInCourt: "Completed" as const,
+                        completedDate: "Today",
+                        verifiedBy: `${ownerName} (Owner)`,
+                      }
+                    : idx === targetIdx + 1 && s.status === "Scheduled"
+                    ? { ...s, status: "In Progress" as const, ballInCourt: "Contractor" as const }
+                    : s
+                );
+              })();
+          localStorage.setItem(stagesKey, JSON.stringify(nextStages));
+          syncOwnerStageDecisionToContractor({
+            projectId,
+            stageId,
+            stageNumber: currentStage.stageNumber,
+            stageTitle: currentStage.title,
+            decision: "APPROVED",
+            ownerName: `${ownerName} (Owner)`,
+          });
+          if (nextStages.every((s) => s.status === "Approved")) {
+            markProjectAsCompleted(projectId);
+          }
+          window.dispatchEvent(new Event("vantaged_storage_update"));
+        } catch {}
+      }
+    } catch {
+      setApproveError("Network error verifying project escrow balance. Please try again.");
+    } finally {
+      setIsApprovingStage(false);
     }
   };
 
-  const handleRejectStage = () => {
+  const handleRejectStage = async () => {
+    if (String(stage.status || "").trim().toLowerCase() !== "ready for review") {
+      return;
+    }
     const ownerName = getOwnerSession()?.fullName || "Property Owner";
     const currentStage = stage;
     const updatedStage: ProjectStage = {
@@ -247,6 +344,24 @@ export function ProjectStageDetailPage({
 
     setIsRejectSuccess(true);
     setStage(updatedStage);
+
+    // Atomic server-side fix request
+    try {
+      await fetch("/api/stages/decision", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          projectId,
+          stageId,
+          stageNumber: currentStage.stageNumber,
+          decision: "FIX_REQUESTED",
+          failedChecklistIds,
+          fixNote: rejectionComment,
+          ownerName,
+        }),
+      });
+    } catch {}
 
     // Run side effects outside of setState updater to avoid updating other components during render
     if (typeof window !== "undefined") {
@@ -983,30 +1098,77 @@ export function ProjectStageDetailPage({
                       {formatNaira(stage.trancheAmount)}
                     </span>
                   </div>
-                  <span className="text-xs font-semibold text-[var(--vt-color-green-700,#1F6B3E)]">
-                    Paid to {project.contractor.name}
-                  </span>
+                  <div className="text-right">
+                    <span className="text-[10px] font-bold uppercase text-[var(--vt-color-neutral-500,#7C7894)] block">
+                      Project Escrow Balance
+                    </span>
+                    <span
+                      className={`text-sm font-black ${
+                        projectEscrowBalance !== null && projectEscrowBalance < stage.trancheAmount
+                          ? "text-rose-700"
+                          : "text-[var(--vt-color-green-700,#1F6B3E)]"
+                      }`}
+                    >
+                      {projectEscrowBalance === null ? "Checking..." : formatNaira(projectEscrowBalance)}
+                    </span>
+                  </div>
                 </div>
 
+                {(approveError ||
+                  (projectEscrowBalance !== null &&
+                    projectEscrowBalance < stage.trancheAmount)) && (
+                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex flex-col gap-2">
+                    <p className="font-bold">
+                      {approveError ||
+                        `Insufficient cash in this project's escrow account. This stage requires ${formatNaira(
+                          stage.trancheAmount
+                        )}, but only ${formatNaira(projectEscrowBalance || 0)} is currently funded in this project.`}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-rose-700">
+                        Main Vantaged Account: <strong>{formatNaira(mainWalletBalance)}</strong>
+                      </span>
+                      <Link
+                        href={`/owner/projects/${project.id}/transactions`}
+                        className="px-3 py-1.5 rounded-lg bg-[#EF5F18] hover:bg-[#D84C0B] text-white text-[11px] font-bold transition-colors"
+                      >
+                        Fund Project Account →
+                      </Link>
+                    </div>
+                  </div>
+                )}
+
                 <p className="text-xs text-[var(--vt-color-neutral-600,#5E5A7D)] leading-relaxed">
-                  By clicking approve, you confirm that you or your representatives have inspected the work and GPS photos. This tranche will be immediately released to the contractor.
+                  By clicking approve, you confirm that you or your representatives have inspected the work and GPS photos. This tranche will be immediately released to {project.contractor.name}.
                 </p>
 
                 <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--vt-color-border-default,#E2E0EC)]">
                   <button
                     type="button"
-                    onClick={() => setIsApproveModalOpen(false)}
+                    onClick={() => {
+                      setIsApproveModalOpen(false);
+                      setApproveError(null);
+                    }}
                     className="h-9 px-4 rounded-md bg-white border border-[var(--vt-color-border-default,#E2E0EC)] text-xs font-bold text-[var(--vt-color-neutral-600,#5E5A7D)] hover:bg-[var(--vt-color-neutral-50,#F7F7FA)] cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="button"
+                    disabled={
+                      isApprovingStage ||
+                      (projectEscrowBalance !== null &&
+                        projectEscrowBalance < stage.trancheAmount)
+                    }
                     onClick={handleApproveStage}
-                    className="h-9 px-4 rounded-md bg-[var(--vt-color-green-600,#248246)] hover:bg-[var(--vt-color-green-700,#1F6B3E)] text-white text-xs font-bold cursor-pointer shadow-2xs transition-colors inline-flex items-center gap-1.5"
+                    className="h-9 px-4 rounded-md bg-[var(--vt-color-green-600,#248246)] hover:bg-[var(--vt-color-green-700,#1F6B3E)] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer shadow-2xs transition-colors inline-flex items-center gap-1.5"
                   >
                     <IconCheck className="w-3.5 h-3.5" />
-                    <span>Confirm & Release {formatNaira(stage.trancheAmount)}</span>
+                    <span>
+                      {isApprovingStage
+                        ? "Releasing Funds..."
+                        : `Confirm & Release ${formatNaira(stage.trancheAmount)}`}
+                    </span>
                   </button>
                 </div>
               </>

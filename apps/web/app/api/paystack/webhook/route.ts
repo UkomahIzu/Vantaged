@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { verifyPaystackWebhookSignature } from "../../../../lib/paystack";
 import { readDbJson, writeDbJson } from "../../../../lib/localDb";
+import {
+  creditMainWalletFromPaystack,
+  creditProjectEscrowFromPaystack,
+  resolveOwnerIdByEmail,
+} from "../../../../lib/ownerWallet";
 import type { StoredPaymentRecord } from "../initialize/route";
 
 export const dynamic = "force-dynamic";
@@ -51,6 +56,37 @@ export async function POST(request: Request) {
             webhookMessage: data.reason || data.gateway_response || undefined,
           },
         };
+
+        // Also credit owner wallet / project escrow idempotently if webhook arrives before redirect
+        if (event === "charge.success" && !payments[idx].applied) {
+          const rec = payments[idx];
+          const meta = rec.metadata || {};
+          const ownerId =
+            (typeof meta.ownerId === "string" && meta.ownerId.trim()) ||
+            (await resolveOwnerIdByEmail(rec.email));
+          if (ownerId && rec.purpose === "wallet_deposit") {
+            await creditMainWalletFromPaystack({
+              ownerId,
+              ownerEmail: rec.email,
+              amountNaira: rec.amountNaira,
+              reference: rec.reference,
+              channel: rec.channel || "paystack",
+            });
+            payments[idx].applied = true;
+          } else if (ownerId && rec.purpose === "escrow_deposit" && meta.projectId) {
+            await creditProjectEscrowFromPaystack({
+              ownerId,
+              ownerEmail: rec.email,
+              projectId: String(meta.projectId),
+              projectTitle: meta.projectTitle || "Project Escrow",
+              amountNaira: rec.amountNaira,
+              reference: rec.reference,
+              channel: rec.channel || "paystack",
+            });
+            payments[idx].applied = true;
+          }
+        }
+
         await writeDbJson("payments.json", payments);
       }
     }

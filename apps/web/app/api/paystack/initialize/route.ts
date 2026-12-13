@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { initializePaystackTransaction } from "../../../../lib/paystack";
 import { readDbJson, writeDbJson } from "../../../../lib/localDb";
+import { createSupabaseServerClient } from "../../../../lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +13,7 @@ export interface StoredPaymentRecord {
     | "owner_extra_slots"
     | "company_plan"
     | "company_extra_slots"
+    | "wallet_deposit"
     | "escrow_deposit"
     | "stage_payout";
   email: string;
@@ -32,6 +34,7 @@ export async function POST(request: Request) {
       amountNaira,
       purpose,
       callbackPath = "/owner/settings?tab=subscription",
+      channels,
       metadata = {},
     } = body || {};
 
@@ -45,6 +48,25 @@ export async function POST(request: Request) {
       );
     }
 
+    // Attach authoritative server-side ownerId for owner wallet & escrow deposits
+    let resolvedOwnerId: string | undefined = metadata?.ownerId;
+    if (
+      purpose === "wallet_deposit" ||
+      purpose === "escrow_deposit" ||
+      purpose === "owner_plan" ||
+      purpose === "owner_extra_slots"
+    ) {
+      try {
+        const supabase = await createSupabaseServerClient("owner");
+        const { data } = await supabase.auth.getUser();
+        if (data?.user && data.user.app_metadata?.portal === "owner") {
+          resolvedOwnerId = data.user.id;
+        }
+      } catch {
+        // non-blocking fallback to metadata.ownerId
+      }
+    }
+
     const reference = `VTG-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const origin =
       request.headers.get("origin") ||
@@ -55,25 +77,31 @@ export async function POST(request: Request) {
       reference
     )}`;
 
-    const requestedAmountNaira = Number(amountNaira);
-    const isTestMode = process.env.PAYSTACK_SECRET_KEY?.startsWith("sk_test_");
-    // Paystack Test Mode cards cap at ₦500,000 per transaction; cap the test charge at ₦100,000
-    // while preserving the full requested amount in metadata and payments.json.
+    const requestedAmountNaira = Math.round(Number(amountNaira));
+    const isTestMode = Boolean(process.env.PAYSTACK_SECRET_KEY?.startsWith("sk_test_"));
+    // Paystack Test Mode cards cap at ~₦500,000 per transaction.
+    // In Test Mode only (sk_test_), authorize ₦100,000 on Paystack's sandbox while preserving
+    // and crediting the full requestedAmountNaira on Vantaged. Never applies in Live Mode (sk_live_).
     const paystackChargeNaira =
       isTestMode && requestedAmountNaira > 500000 ? 100000 : requestedAmountNaira;
+
+    const mergedMeta = {
+      ...metadata,
+      ...(resolvedOwnerId ? { ownerId: resolvedOwnerId } : {}),
+      purpose,
+      vantagedRef: reference,
+      requestedAmountNaira,
+      paystackChargeNaira,
+      testModeCapped: isTestMode && requestedAmountNaira > 500000,
+    };
 
     const initData = await initializePaystackTransaction({
       email: String(email).trim(),
       amountNaira: paystackChargeNaira,
       reference,
       callbackUrl,
-      metadata: {
-        ...metadata,
-        purpose,
-        vantagedRef: reference,
-        requestedAmountNaira,
-        testModeCapped: isTestMode && requestedAmountNaira > 500000,
-      },
+      ...(Array.isArray(channels) && channels.length > 0 ? { channels } : {}),
+      metadata: mergedMeta,
     });
 
     const payments = await readDbJson<StoredPaymentRecord[]>("payments.json", []);
@@ -84,12 +112,7 @@ export async function POST(request: Request) {
       email: String(email).trim().toLowerCase(),
       amountNaira: requestedAmountNaira,
       status: "PENDING",
-      metadata: {
-        ...metadata,
-        purpose,
-        requestedAmountNaira,
-        paystackChargeNaira,
-      },
+      metadata: mergedMeta,
       applied: false,
       createdAt: new Date().toISOString(),
     };

@@ -38,17 +38,50 @@ export function ContractorProjectTransactionsPage({ projectId }: ContractorProje
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    const sync = () => {
+    let active = true;
+    const syncLocal = () => {
       setTranches(loadProjectKey(projectId, "tranches", project.tranches));
     };
-    sync();
-    window.addEventListener(CONTRACTOR_STORAGE_EVENT, sync);
-    window.addEventListener(SHARED_SYNC_EVENT, sync);
-    window.addEventListener("storage", sync);
+    const syncRemote = async () => {
+      try {
+        const res = await fetch(
+          `/api/project-state?key=${encodeURIComponent(`vantaged_cproj_tranches_${projectId}`)}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok || !active) return;
+        const json = await res.json();
+        const serverTranches = json?.data;
+        if (Array.isArray(serverTranches) && serverTranches.length > 0 && active) {
+          try {
+            window.localStorage.setItem(
+              `vantaged_cproj_tranches_${projectId}`,
+              JSON.stringify(serverTranches)
+            );
+          } catch {}
+          setTranches(serverTranches);
+        }
+      } catch {}
+    };
+
+    syncLocal();
+    void syncRemote();
+
+    const onFocus = () => void syncRemote();
+    const poll = window.setInterval(() => {
+      if (document.visibilityState === "visible") void syncRemote();
+    }, 10000);
+
+    window.addEventListener(CONTRACTOR_STORAGE_EVENT, syncLocal);
+    window.addEventListener(SHARED_SYNC_EVENT, syncLocal);
+    window.addEventListener("storage", syncLocal);
+    window.addEventListener("focus", onFocus);
     return () => {
-      window.removeEventListener(CONTRACTOR_STORAGE_EVENT, sync);
-      window.removeEventListener(SHARED_SYNC_EVENT, sync);
-      window.removeEventListener("storage", sync);
+      active = false;
+      window.clearInterval(poll);
+      window.removeEventListener(CONTRACTOR_STORAGE_EVENT, syncLocal);
+      window.removeEventListener(SHARED_SYNC_EVENT, syncLocal);
+      window.removeEventListener("storage", syncLocal);
+      window.removeEventListener("focus", onFocus);
     };
   }, [projectId, project.tranches]);
 
@@ -111,6 +144,19 @@ export function ContractorProjectTransactionsPage({ projectId }: ContractorProje
       bankSessionId: finalRef,
       netPayout: confirmTarget.netPayout,
     });
+    // Atomic Postgres sync so Owner's "Waiting on Builder" clears immediately across all devices
+    fetch("/api/tranches/confirm-receipt", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        projectId,
+        trancheId: confirmTarget.id,
+        reference: confirmTarget.reference,
+        bankSessionId: finalRef,
+        stageTitle: confirmTarget.stageTitle,
+      }),
+    }).catch(() => {});
     showToast(`Receipt confirmed for ${formatNairaFull(confirmTarget.netPayout)}.`);
     setConfirmTarget(null);
     setConfirmFundsReceived(false);

@@ -927,7 +927,7 @@ export function ContractorPlanReviewPage({
         </section>
 
         {/* ── Sent Stages & Tranche Breakdown Table ── */}
-        <section className="bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] shadow-2xs overflow-hidden flex flex-col pb-6">
+        <section className="shrink-0 bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] shadow-2xs overflow-hidden flex flex-col pb-6">
           <div className="p-5 border-b border-[var(--vt-color-border-default,#E2E0EC)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-black text-[var(--vt-color-indigo-900,#261A66)]">
@@ -1124,15 +1124,6 @@ export function ContractorPlanReviewPage({
                     </p>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span
-                      className={`px-2 py-1 rounded-md text-[10.5px] font-mono font-bold border ${
-                        editWeightsTotal === 100
-                          ? "bg-[var(--vt-color-green-50,#E9F6EC)] text-[var(--vt-color-green-700,#1F6B3E)] border-[var(--vt-color-green-200,#A3D9B1)]"
-                          : "bg-amber-50 text-amber-800 border-amber-200"
-                      }`}
-                    >
-                      Weight Total: {editWeightsTotal}%
-                    </span>
                     {editWeightsTotal !== 100 && (
                       <button
                         type="button"

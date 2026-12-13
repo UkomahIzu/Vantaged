@@ -15,8 +15,15 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="h-full antialiased" suppressHydrationWarning>
-      <body className="min-h-full flex flex-col font-sans transition-colors duration-150">
+    <html lang="en" className="h-full antialiased font-sans" suppressHydrationWarning>
+      <head>
+        <link rel="preload" href="/fonts/outfit-latin.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        <link rel="preload" href="/fonts/outfit-latin-ext.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+      </head>
+      <body
+        style={{ fontFamily: "'Outfit', var(--vt-font-sans), sans-serif" }}
+        className="min-h-full flex flex-col font-sans transition-colors duration-150"
+      >
         <ThemeProvider>
           <AdminAuthProvider>
             <AdminShell>{children}</AdminShell>

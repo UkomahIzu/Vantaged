@@ -1,17 +1,9 @@
 import type { Metadata } from "next";
 import Script from "next/script";
-import { Outfit } from "next/font/google";
 import "./globals.css";
 
 import { ThemeProvider } from "../client/context/ThemeContext";
 import { GlobalCompanySignupModal } from "../client/website/components/CompanySignupModal";
-
-const outfit = Outfit({
-  variable: "--vt-font-sans",
-  subsets: ["latin", "latin-ext"],
-  weight: ["300", "400", "500", "600", "700", "800", "900"],
-  display: "swap",
-});
 
 export const metadata: Metadata = {
   title: "Vantaged | Construction Progress & Financial Verification",
@@ -36,8 +28,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning className={`${outfit.variable} h-full antialiased font-sans`}>
+    <html lang="en" suppressHydrationWarning className="h-full antialiased font-sans">
       <head>
+        <link rel="preload" href="/fonts/outfit-latin.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        <link rel="preload" href="/fonts/outfit-latin-ext.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
         <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml" />
         <link rel="icon" href="/favicon.ico?v=2" sizes="any" />
         <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2" />

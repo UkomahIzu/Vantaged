@@ -51,11 +51,13 @@ export async function middleware(request: NextRequest) {
     },
   });
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // Fast local cryptographic JWT verification via cached JWKS for page navigations;
+  // sensitive mutating API routes still verify via getUser() on the server.
+  const { data: claimsData, error: claimsError } = await supabase.auth.getClaims();
+  const claims = claimsError ? null : claimsData?.claims;
+  const portal = (claims?.app_metadata as Record<string, unknown> | undefined)?.portal;
 
-  if (!user || user.app_metadata?.portal !== "admin") {
+  if (!claims || portal !== "admin") {
     if (pathname.startsWith("/api/")) {
       return NextResponse.json(
         { success: false, error: "Admin authentication required." },

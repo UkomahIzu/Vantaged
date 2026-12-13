@@ -45,7 +45,13 @@ export interface CompanyTransactionItem {
   clientName: string;
   stageTitle: string;
   amount: number;
+  grossAmount?: number;
+  retainageAmount?: number;
+  platformFeePercent?: number;
+  platformFeeNaira?: number;
+  netPayout?: number;
   date: string;
+  confirmedAt?: string;
   bankName: string;
   status: CompanyTxStatus;
   slaLabel?: string;
@@ -275,16 +281,22 @@ function readLiveProjectFinancials(): {
         clientName: proj.ownerName || detail.client.name || "Property Owner",
         stageTitle: tr.stageTitle,
         amount: tr.status === "Held in Escrow" ? tr.grossAmount : tr.netPayout,
+        grossAmount: tr.grossAmount,
+        retainageAmount: tr.retainageAmount,
+        platformFeePercent: (tr as any).platformFeePercent,
+        platformFeeNaira: (tr as any).platformFeeNaira,
+        netPayout: tr.netPayout,
         date: tr.confirmedAt || tr.disbursedDate || "Recent",
-        bankName: "Vantaged Escrow Settlement",
+        confirmedAt: tr.confirmedAt,
+        bankName: "Vantaged Escrow Settlement (Paystack)",
         status: mappedStatus,
         slaLabel: tr.confirmDeadline,
         notes:
           tr.status === "Awaiting Your Confirmation"
-            ? `Owner released milestone funds (${formatNairaShort(tr.grossAmount)} gross · Vantaged Escrow Fee & retention applied). Confirm receipt in your corporate bank account within 3 days.`
+            ? `Client released milestone funds (${formatNairaShort(tr.grossAmount)} gross · 5% warranty holdback & Vantaged escrow fee applied). Confirm receipt in your corporate bank account within 3 days.`
             : tr.status === "Receipt Confirmed"
             ? `Confirmed net payout (${formatNairaShort(tr.netPayout)} settled; ${formatNairaShort(tr.retainageAmount)} 5% retention held for handover).`
-            : "Milestone tranche funded by Property Owner and held safely in Vantaged escrow.",
+            : "Milestone tranche funded by Client and held safely in Vantaged escrow.",
       });
 
       if (
@@ -332,27 +344,116 @@ export function DirectorTransactionsPage() {
   const [hoveredMonth, setHoveredMonth] = useState<string | null>(null);
   const [hoveredProjectBar, setHoveredProjectBar] = useState<string | null>(null);
   const [inspectedTx, setInspectedTx] = useState<CompanyTransactionItem | null>(null);
+  const [copiedReceiptRef, setCopiedReceiptRef] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  const handlePrintCompanyReceipt = (tx: CompanyTransactionItem) => {
+    const win = window.open("", "_blank", "width=760,height=900");
+    if (!win) return;
+    const gross = tx.grossAmount || tx.amount;
+    const ret = tx.retainageAmount ?? 0;
+    const fee = tx.platformFeeNaira ?? 0;
+    const net = tx.netPayout || tx.amount;
+    win.document.write(`<!doctype html><html><head><title>Vantaged Receipt — ${tx.reference}</title>
+      <style>
+        body { font-family: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #261A66; margin: 0; padding: 36px; background: #fff; }
+        .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #261A66; padding-bottom: 18px; margin-bottom: 24px; }
+        .brand { font-size: 22px; font-weight: 900; letter-spacing: -0.02em; color: #261A66; }
+        .sub { font-size: 11px; color: #7C7894; text-transform: uppercase; letter-spacing: 0.08em; margin-top: 2px; }
+        .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #FFF4EE; color: #B33C08; border: 1px solid #FDCAA9; }
+        .amtBox { background: #F7F7FA; border: 1px solid #E2E0EC; border-radius: 14px; padding: 18px 20px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; }
+        .amt { font-size: 28px; font-weight: 900; color: #261A66; font-variant-numeric: tabular-nums; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
+        .cell { border: 1px solid #E2E0EC; border-radius: 10px; padding: 12px 14px; }
+        .lbl { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: #7C7894; font-weight: 700; }
+        .val { font-size: 13px; font-weight: 700; color: #261A66; margin-top: 3px; }
+        table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
+        td { padding: 10px 0; border-bottom: 1px solid #EFEEF5; font-size: 13px; }
+        td.r { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+        tr.tot td { border-top: 2px solid #261A66; border-bottom: none; font-weight: 900; font-size: 15px; padding-top: 12px; }
+        .foot { font-size: 11px; color: #7C7894; border-top: 1px solid #E2E0EC; padding-top: 14px; margin-top: 24px; }
+      </style></head><body>
+      <div class="hdr">
+        <div><div class="brand">VANTAGED</div><div class="sub">Official Escrow Settlement Receipt</div></div>
+        <div style="text-align:right"><span class="badge">${tx.status}</span><div class="sub" style="margin-top:6px">Issued: ${tx.date}</div></div>
+      </div>
+      <div class="amtBox">
+        <div><div class="lbl">${tx.status === "Held in Escrow" ? "Amount Held in Escrow" : tx.status === "Retention Holdback" ? "Retention Holdback" : "Net Settlement Amount"}</div><div class="amt">₦${tx.amount.toLocaleString("en-NG")}</div></div>
+        <div style="text-align:right"><div class="lbl">Reference</div><div class="val">${tx.reference}</div><div class="sub" style="margin-top:4px">Session: ${tx.bankSessionId}</div></div>
+      </div>
+      <div class="grid">
+        <div class="cell"><div class="lbl">Building Project</div><div class="val">${tx.projectTitle}</div></div>
+        <div class="cell"><div class="lbl">Client</div><div class="val">${tx.clientName}</div></div>
+        <div class="cell"><div class="lbl">Milestone Stage</div><div class="val">${tx.stageTitle}</div></div>
+        <div class="cell"><div class="lbl">Settlement Channel</div><div class="val">${tx.bankName}</div></div>
+      </div>
+      ${tx.status !== "Retention Holdback" && tx.status !== "Held in Escrow" ? `
+      <table>
+        <tr><td>Gross Stage Valuation</td><td class="r">₦${gross.toLocaleString("en-NG")}</td></tr>
+        ${ret > 0 ? `<tr><td>Less 5% Structural Warranty Holdback</td><td class="r">-₦${ret.toLocaleString("en-NG")}</td></tr>` : ""}
+        ${fee > 0 ? `<tr><td>Less Vantaged Escrow Fee (${tx.platformFeePercent ?? 0.75}%)</td><td class="r">-₦${fee.toLocaleString("en-NG")}</td></tr>` : ""}
+        <tr class="tot"><td>Net Payout Disbursed</td><td class="r">₦${net.toLocaleString("en-NG")}</td></tr>
+      </table>` : ""}
+      <div class="cell"><div class="lbl">Settlement Audit Notes</div><div class="val" style="font-weight:500;line-height:1.5">${tx.notes}</div></div>
+      <div class="foot">Generated via Vantaged Construction Escrow Platform · Verified settlement record.</div>
+      <script>window.onload = () => window.print();</script>
+      </body></html>`);
+    win.document.close();
+  };
+
   useEffect(() => {
+    let active = true;
     setMounted(true);
     const syncLive = () => {
       const { liveTxs: nextTxs, liveCashflow: nextCf } = readLiveProjectFinancials();
       setLiveTxs(nextTxs);
       setLiveCashflow(nextCf);
     };
+    const pullRemoteTranches = async () => {
+      try {
+        const res = await fetch(
+          "/api/project-state?prefix=vantaged_cproj_tranches_",
+          { cache: "no-store" }
+        );
+        if (!res.ok || !active) return;
+        const json = await res.json();
+        const map = json?.data;
+        if (map && typeof map === "object") {
+          for (const [k, val] of Object.entries(map)) {
+            if (Array.isArray(val)) {
+              try {
+                window.localStorage.setItem(k, JSON.stringify(val));
+              } catch {}
+            }
+          }
+          if (active) syncLive();
+        }
+      } catch {}
+    };
+
     syncLive();
+    void pullRemoteTranches();
+
+    const onFocus = () => void pullRemoteTranches();
+    const poll = window.setInterval(() => {
+      if (document.visibilityState === "visible") void pullRemoteTranches();
+    }, 10000);
+
     window.addEventListener(CONTRACTOR_STORAGE_EVENT, syncLive);
     window.addEventListener(SHARED_SYNC_EVENT, syncLive);
     window.addEventListener(CONTRACTOR_SYNC_EVENT, syncLive);
     window.addEventListener("vantaged_company_projects_update", syncLive);
     window.addEventListener("storage", syncLive);
+    window.addEventListener("focus", onFocus);
     return () => {
+      active = false;
+      window.clearInterval(poll);
       window.removeEventListener(CONTRACTOR_STORAGE_EVENT, syncLive);
       window.removeEventListener(SHARED_SYNC_EVENT, syncLive);
       window.removeEventListener(CONTRACTOR_SYNC_EVENT, syncLive);
       window.removeEventListener("vantaged_company_projects_update", syncLive);
       window.removeEventListener("storage", syncLive);
+      window.removeEventListener("focus", onFocus);
     };
   }, []);
 
@@ -478,6 +579,19 @@ export function DirectorTransactionsPage() {
           netPayout: targetTranche.netPayout,
         });
       }
+      // Atomic Postgres sync so Owner's "Waiting on Builder" clears immediately across all devices
+      fetch("/api/tranches/confirm-receipt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          projectId: tx.projectId,
+          trancheId: tx.trancheId,
+          reference: tx.reference,
+          bankSessionId: targetTranche?.bankSessionId || tx.bankSessionId || tx.reference,
+          stageTitle: targetTranche?.stageTitle || tx.stageTitle,
+        }),
+      }).catch(() => {});
       const { liveTxs: nextTxs, liveCashflow: nextCf } = readLiveProjectFinancials();
       setLiveTxs(nextTxs);
       setLiveCashflow(nextCf);
@@ -625,7 +739,7 @@ export function DirectorTransactionsPage() {
         />
 
         {/* Title & Export */}
-        <section className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-1">
+        <section className="shrink-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-1">
           <div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[var(--vt-color-indigo-900,#261A66)] tracking-tight">
               Payments &amp; Transactions
@@ -657,7 +771,7 @@ export function DirectorTransactionsPage() {
         </section>
 
         {/* 4 Interactive Financial KPI Summary Cards */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <section className="shrink-0 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <button
             type="button"
             onClick={() => {
@@ -766,7 +880,7 @@ export function DirectorTransactionsPage() {
         </section>
 
         {/* Charts Row 1: Monthly Money Flow + Where Your Money Is */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <section className="shrink-0 grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Chart 1: Monthly Money Flow */}
           <div className="lg:col-span-7 bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] p-5 shadow-2xs flex flex-col justify-between">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -984,7 +1098,7 @@ export function DirectorTransactionsPage() {
         </section>
 
         {/* Chart 3: Dedicated Project Money Flow Chart */}
-        <section className="bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] p-5 shadow-2xs flex flex-col gap-4">
+        <section className="shrink-0 bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] p-5 shadow-2xs flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-extrabold text-[var(--vt-color-indigo-900,#261A66)]">
@@ -1076,7 +1190,7 @@ export function DirectorTransactionsPage() {
         {/* Ledger Filters & Table */}
         <section
           ref={ledgerSectionRef}
-          className="bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] shadow-2xs overflow-hidden"
+          className="shrink-0 bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] shadow-2xs overflow-hidden"
         >
           <div className="p-4 sm:p-5 border-b border-[var(--vt-color-neutral-100,#EFEEF5)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
@@ -1237,42 +1351,194 @@ export function DirectorTransactionsPage() {
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-lg bg-white border border-[var(--vt-color-border-default,#E2E0EC)] rounded-3xl shadow-2xl overflow-hidden flex flex-col text-[var(--vt-color-text-default,#261A66)]"
+              className="w-full max-w-xl bg-white border border-[var(--vt-color-border-default,#E2E0EC)] rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] text-[var(--vt-color-text-default,#261A66)]"
             >
-              <div className="p-5 sm:p-6 bg-[var(--vt-color-indigo-900,#261A66)] text-white flex items-start justify-between gap-3">
-                <div>
-                  <span className="text-[10.5px] font-mono font-bold uppercase tracking-wider text-[var(--vt-color-orange-300,#FBA674)]">
-                    {inspectedTx.reference} · {inspectedTx.bankSessionId}
-                  </span>
-                  <h3 className="text-xl font-extrabold font-mono mt-1">
+              {/* Branded Executive Receipt Header */}
+              <div className="p-5 sm:p-6 bg-[var(--vt-color-indigo-900,#261A66)] text-white flex items-start justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[10px] font-extrabold uppercase tracking-widest text-[var(--vt-color-orange-300,#FBA674)]">
+                      Official Settlement Receipt
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        inspectedTx.status === "Confirmed & Settled"
+                          ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/40"
+                          : inspectedTx.status === "Pending Receipt Confirmation"
+                          ? "bg-[#EF5F18]/25 text-[#FDCAA9] border-[#EF5F18]/50"
+                          : "bg-white/10 text-white border-white/20"
+                      }`}
+                    >
+                      {inspectedTx.status}
+                    </span>
+                  </div>
+                  <div
+                    className="text-2xl sm:text-3xl font-black text-white mt-2 tracking-tight"
+                    style={{ fontFeatureSettings: "'tnum' 1" }}
+                  >
                     ₦{inspectedTx.amount.toLocaleString("en-NG")}
-                  </h3>
-                  <p className="text-xs text-[var(--vt-color-indigo-200,#D5D2EF)] mt-0.5">
+                  </div>
+                  <p className="text-xs text-[var(--vt-color-indigo-200,#D5D2EF)] mt-1 truncate">
                     {inspectedTx.projectTitle} · {inspectedTx.date}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setInspectedTx(null)}
-                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer shrink-0"
                 >
                   <IconClose className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="p-6 space-y-3 text-xs">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="p-3 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)]">
-                    <span className="text-[10px] font-bold uppercase text-[var(--vt-color-neutral-400,#A3A0B8)]">
+              {/* Scrollable Receipt Body */}
+              <div className="p-5 sm:p-6 space-y-4 text-xs overflow-y-auto">
+                {/* 3-Day Confirmation SLA Alert when Pending */}
+                {inspectedTx.status === "Pending Receipt Confirmation" && (
+                  <div className="p-3.5 rounded-xl bg-[var(--vt-color-orange-50,#FFF4EE)] border border-[var(--vt-color-orange-200,#FDCAA9)] flex flex-col gap-1">
+                    <div className="flex items-center justify-between text-xs font-extrabold text-[var(--vt-color-orange-800,#8F320D)]">
+                      <span>3-Day Receipt Confirmation Window</span>
+                      <span>{inspectedTx.slaLabel || "Within 3 Days"}</span>
+                    </div>
+                    <p className="text-[11px] text-[var(--vt-color-orange-700,#B33C08)] leading-relaxed">
+                      Confirm below once funds reflect in your corporate bank account. If no issue is reported within 3 days, Vantaged will automatically verify and mark this payout as received.
+                    </p>
+                  </div>
+                )}
+
+                {/* Itemized Financial Breakdown */}
+                {(() => {
+                  const gross =
+                    inspectedTx.grossAmount ||
+                    (inspectedTx.status === "Retention Holdback" ||
+                    inspectedTx.status === "Held in Escrow"
+                      ? inspectedTx.amount
+                      : Math.round(inspectedTx.amount / 0.9425));
+                  const ret =
+                    inspectedTx.retainageAmount !== undefined
+                      ? inspectedTx.retainageAmount
+                      : inspectedTx.status === "Retention Holdback" ||
+                        inspectedTx.status === "Held in Escrow"
+                      ? 0
+                      : Math.round(gross * 0.05);
+                  const fee =
+                    inspectedTx.platformFeeNaira !== undefined
+                      ? inspectedTx.platformFeeNaira
+                      : inspectedTx.status === "Retention Holdback" ||
+                        inspectedTx.status === "Held in Escrow"
+                      ? 0
+                      : Math.max(0, gross - ret - inspectedTx.amount);
+                  const feePct =
+                    inspectedTx.platformFeePercent !== undefined
+                      ? inspectedTx.platformFeePercent
+                      : gross > 0 && fee > 0
+                      ? Number(((fee / gross) * 100).toFixed(2))
+                      : 0;
+                  const net = inspectedTx.netPayout || inspectedTx.amount;
+
+                  return (
+                    <div className="rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] bg-[var(--vt-color-neutral-50,#F7F7FA)] overflow-hidden">
+                      <div className="px-4 py-2.5 bg-white border-b border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between">
+                        <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-[var(--vt-color-neutral-500,#7C7894)]">
+                          Settlement Breakdown
+                        </span>
+                        <span className="text-[10.5px] font-bold text-[var(--vt-color-indigo-900,#261A66)]">
+                          NGN (₦)
+                        </span>
+                      </div>
+                      <div className="p-4 space-y-2.5" style={{ fontFeatureSettings: "'tnum' 1" }}>
+                        {inspectedTx.status === "Retention Holdback" ? (
+                          <div className="flex items-center justify-between">
+                            <span className="text-[var(--vt-color-neutral-600,#5E5A7D)]">
+                              5% Structural Warranty Holdback (Released at Handover)
+                            </span>
+                            <span className="font-black text-[var(--vt-color-indigo-900,#261A66)]">
+                              ₦{inspectedTx.amount.toLocaleString("en-NG")}
+                            </span>
+                          </div>
+                        ) : inspectedTx.status === "Held in Escrow" ? (
+                          <div className="flex items-center justify-between">
+                            <span className="text-[var(--vt-color-neutral-600,#5E5A7D)]">
+                              Client Funds Secured in Project Escrow Vault
+                            </span>
+                            <span className="font-black text-[var(--vt-color-orange-600,#D84C0B)]">
+                              ₦{inspectedTx.amount.toLocaleString("en-NG")}
+                            </span>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex items-center justify-between">
+                              <span className="text-[var(--vt-color-neutral-600,#5E5A7D)]">
+                                Gross Stage Valuation
+                              </span>
+                              <span className="font-bold text-[var(--vt-color-indigo-900,#261A66)]">
+                                ₦{gross.toLocaleString("en-NG")}
+                              </span>
+                            </div>
+                            {ret > 0 && (
+                              <div className="flex items-center justify-between">
+                                <span className="text-[var(--vt-color-neutral-600,#5E5A7D)]">
+                                  Less 5% Warranty Retention Holdback
+                                </span>
+                                <span className="font-semibold text-[var(--vt-color-neutral-700,#46425F)]">
+                                  -₦{ret.toLocaleString("en-NG")}
+                                </span>
+                              </div>
+                            )}
+                            {fee > 0 && (
+                              <div className="flex items-center justify-between">
+                                <span className="text-[var(--vt-color-neutral-600,#5E5A7D)]">
+                                  Less Vantaged Escrow Fee ({feePct}%)
+                                </span>
+                                <span className="font-semibold text-[var(--vt-color-neutral-700,#46425F)]">
+                                  -₦{fee.toLocaleString("en-NG")}
+                                </span>
+                              </div>
+                            )}
+                            <div className="pt-2.5 border-t border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between">
+                              <span className="font-extrabold text-[var(--vt-color-indigo-900,#261A66)]">
+                                Net Payout to Corporate Account
+                              </span>
+                              <span className="text-base font-black text-[var(--vt-color-green-700,#1F6B3E)]">
+                                ₦{net.toLocaleString("en-NG")}
+                              </span>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Transaction Metadata Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3 rounded-xl bg-white border border-[var(--vt-color-border-default,#E2E0EC)]">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)] block">
+                      Building Project
+                    </span>
+                    <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] mt-0.5">
+                      {inspectedTx.projectTitle}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-white border border-[var(--vt-color-border-default,#E2E0EC)]">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)] block">
                       Client
                     </span>
                     <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] mt-0.5">
                       {inspectedTx.clientName}
                     </p>
                   </div>
-                  <div className="p-3 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)]">
-                    <span className="text-[10px] font-bold uppercase text-[var(--vt-color-neutral-400,#A3A0B8)]">
-                      Channel
+                  <div className="p-3 rounded-xl bg-white border border-[var(--vt-color-border-default,#E2E0EC)]">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)] block">
+                      Milestone Stage
+                    </span>
+                    <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] mt-0.5">
+                      {inspectedTx.stageTitle}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-white border border-[var(--vt-color-border-default,#E2E0EC)]">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)] block">
+                      Settlement Channel
                     </span>
                     <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] mt-0.5">
                       {inspectedTx.bankName}
@@ -1280,31 +1546,72 @@ export function DirectorTransactionsPage() {
                   </div>
                 </div>
 
-                <div className="p-3 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)]">
-                  <span className="text-[10px] font-bold uppercase text-[var(--vt-color-neutral-400,#A3A0B8)]">
-                    Milestone Stage
+                {/* Bank Reference & Session ID Audit Row */}
+                <div className="p-3.5 rounded-xl bg-[var(--vt-color-neutral-50,#F7F7FA)] border border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-bold uppercase text-[var(--vt-color-neutral-400,#A3A0B8)]">
+                        Payment Ref:
+                      </span>
+                      <span className="font-bold text-[var(--vt-color-indigo-900,#261A66)] truncate">
+                        {inspectedTx.reference}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-bold uppercase text-[var(--vt-color-neutral-400,#A3A0B8)]">
+                        Session ID:
+                      </span>
+                      <span className="font-semibold text-[var(--vt-color-neutral-600,#5E5A7D)] truncate">
+                        {inspectedTx.bankSessionId}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(
+                        `${inspectedTx.reference} / ${inspectedTx.bankSessionId}`
+                      );
+                      setCopiedReceiptRef(true);
+                      setTimeout(() => setCopiedReceiptRef(false), 2000);
+                    }}
+                    className="h-8 px-3 rounded-lg bg-white border border-[var(--vt-color-border-default,#E2E0EC)] hover:border-[var(--vt-color-orange-400,#FA8747)] text-[11px] font-bold text-[var(--vt-color-indigo-900,#261A66)] cursor-pointer shrink-0 transition-colors"
+                  >
+                    {copiedReceiptRef ? "✓ Copied" : "Copy Ref"}
+                  </button>
+                </div>
+
+                {/* Audit Notes */}
+                <div className="p-3.5 rounded-xl bg-white border border-[var(--vt-color-border-default,#E2E0EC)]">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)] block">
+                    Settlement &amp; Audit Notes
                   </span>
-                  <p className="font-bold text-[var(--vt-color-indigo-900,#261A66)] mt-0.5">
-                    {inspectedTx.stageTitle}
-                  </p>
                   <p className="text-[11.5px] text-[var(--vt-color-neutral-600,#5E5A7D)] mt-1 leading-relaxed">
                     {inspectedTx.notes}
                   </p>
                 </div>
               </div>
 
-              <div className="p-4 bg-[var(--vt-color-neutral-50,#F7F7FA)] border-t border-[var(--vt-color-border-default,#E2E0EC)] flex items-center justify-between gap-2">
-                {inspectedTx.projectId ? (
-                  <Link
-                    href={`/contractor/projects/${inspectedTx.projectId}/transactions`}
-                    onClick={() => setInspectedTx(null)}
-                    className="text-xs font-bold text-[var(--vt-color-orange-700,#B33C08)] hover:underline"
+              {/* Footer Actions */}
+              <div className="p-4 bg-[var(--vt-color-neutral-50,#F7F7FA)] border-t border-[var(--vt-color-border-default,#E2E0EC)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handlePrintCompanyReceipt(inspectedTx)}
+                    className="h-8.5 px-3 rounded-lg bg-white border border-[var(--vt-color-border-default,#E2E0EC)] hover:border-[var(--vt-color-indigo-400,#918ADA)] text-[11px] font-bold text-[var(--vt-color-indigo-900,#261A66)] cursor-pointer transition-colors"
                   >
-                    Open Project Payments →
-                  </Link>
-                ) : (
-                  <span />
-                )}
+                    Print / PDF Receipt
+                  </button>
+                  {inspectedTx.projectId && (
+                    <Link
+                      href={`/contractor/projects/${inspectedTx.projectId}/transactions`}
+                      onClick={() => setInspectedTx(null)}
+                      className="text-xs font-bold text-[var(--vt-color-orange-700,#B33C08)] hover:underline"
+                    >
+                      Project Payments →
+                    </Link>
+                  )}
+                </div>
 
                 <div className="flex items-center gap-2">
                   <button
@@ -1318,7 +1625,7 @@ export function DirectorTransactionsPage() {
                     <button
                       type="button"
                       onClick={() => handleConfirmReceipt(inspectedTx)}
-                      className="h-9 px-4 rounded-lg bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                      className="h-9 px-4 rounded-lg bg-[var(--vt-color-orange-500,#EF5F18)] hover:bg-[var(--vt-color-orange-600,#D84C0B)] text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 shadow-2xs"
                     >
                       <IconCheck className="w-3.5 h-3.5" />
                       <span>Confirm Receipt</span>

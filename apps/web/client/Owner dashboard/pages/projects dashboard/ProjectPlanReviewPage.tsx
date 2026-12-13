@@ -110,27 +110,38 @@ export function ProjectPlanReviewPage({ projectId = "proj-lekki" }: ProjectPlanR
     const parsedValue = rawBudget ? parseBudgetToNaira(rawBudget) : baseProject.contractValue;
 
     let mappedStages: ProjectStage[] = baseProject.stages;
-    if (proposedPlan && Array.isArray(proposedPlan.stages) && proposedPlan.stages.length > 0) {
-      const count = proposedPlan.stages.length;
+    const rawProposedStages =
+      proposedPlan && Array.isArray(proposedPlan.stages) && proposedPlan.stages.length > 0
+        ? proposedPlan.stages
+        : Array.isArray((linkedBrief as any).stages) && (linkedBrief as any).stages.length > 0
+        ? (linkedBrief as any).stages
+        : null;
+
+    if (rawProposedStages) {
+      const count = rawProposedStages.length;
       const baseWeight = Math.floor(100 / count);
       const remainder = 100 - baseWeight * count;
-      mappedStages = proposedPlan.stages.map((stg, idx) => {
+      mappedStages = rawProposedStages.map((stg: any, idx: number) => {
         const weight = idx === count - 1 ? baseWeight + remainder : baseWeight;
+        const resolvedWeight =
+          typeof stg.weightPercent === "number" && stg.weightPercent > 0
+            ? stg.weightPercent
+            : weight;
         return {
           id: `stg-dyn-${stg.order || idx + 1}`,
           stageNumber: stg.order || idx + 1,
           title: stg.title,
-          category: proposedPlan.category || linkedBrief.category || "Construction",
-          description: stg.evidence,
-          weightPercent: stg.weightPercent || weight,
-          trancheAmount: Math.round((parsedValue * (stg.weightPercent || weight)) / 100),
+          category: proposedPlan?.category || linkedBrief.category || "Construction",
+          description: stg.evidence || stg.description || "Geofenced site photos & inspection checklist",
+          weightPercent: resolvedWeight,
+          trancheAmount: Math.round((parsedValue * resolvedWeight) / 100),
           status: "Scheduled",
           startDate: `Stage ${stg.order || idx + 1}`,
-          targetEndDate: proposedPlan.typicalDuration || "Per Schedule",
+          targetEndDate: proposedPlan?.typicalDuration || "Per Schedule",
           checklist: [
             {
               id: `chk-${idx + 1}-1`,
-              label: stg.evidence || "Geofenced site photos & inspection checklist",
+              label: stg.evidence || stg.description || "Geofenced site photos & inspection checklist",
               isPassed: false,
             },
           ],
@@ -272,7 +283,7 @@ export function ProjectPlanReviewPage({ projectId = "proj-lekki" }: ProjectPlanR
         />
 
         {/* ── Top Proposal Banner ── */}
-        <section className="bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] p-5 sm:p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <section className="shrink-0 bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] p-5 sm:p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 mb-1">
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[var(--vt-color-orange-50,#FFF4EE)] text-[var(--vt-color-orange-700,#B33C08)] border border-[var(--vt-color-orange-200,#FDCAA9)]">
@@ -387,7 +398,7 @@ export function ProjectPlanReviewPage({ projectId = "proj-lekki" }: ProjectPlanR
 
         {/* ── Originating Project Brief Card ── */}
         {linkedBrief && (
-          <section className="bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] p-5 shadow-2xs flex flex-col gap-3.5 font-sans">
+          <section className="shrink-0 bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] p-5 shadow-2xs flex flex-col gap-3.5 font-sans">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--vt-color-neutral-100,#EFEEF5)] pb-3">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-[var(--vt-color-orange-50,#FFF4EE)] text-[var(--vt-color-orange-600,#D84C0B)] border border-[var(--vt-color-orange-200,#FDCAA9)] flex items-center justify-center shrink-0 shadow-2xs">
@@ -457,7 +468,7 @@ export function ProjectPlanReviewPage({ projectId = "proj-lekki" }: ProjectPlanR
         )}
 
         {/* ── Key Contract Numbers ── */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <section className="shrink-0 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white p-4.5 rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] shadow-2xs flex flex-col justify-between gap-2">
             <div className="flex items-center justify-between">
               <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-[var(--vt-color-neutral-400,#A3A0B8)]">
@@ -535,47 +546,30 @@ export function ProjectPlanReviewPage({ projectId = "proj-lekki" }: ProjectPlanR
           </div>
         </section>
 
-        {/* ── Live Price & Plan Discussion Box (Owner ↔ Company) ── */}
-        <section>
-          <ProposalNegotiationChat
-            requestId={linkedBrief?.id || projectId}
-            planId={linkedBrief?.planId || projectId}
-            currentRole="owner"
-            currentUserName={getOwnerSession()?.fullName || "Property Owner"}
-            counterpartyName={project.contractor.name}
-            projectTitle={project.title}
-            ownerId={linkedBrief?.ownerId || getOwnerSession()?.userId}
-            ownerEmail={linkedBrief?.ownerEmail || getOwnerSession()?.email}
-            companyId={linkedBrief?.companyId}
-            companyName={linkedBrief?.companyName || project.contractor.name}
-          />
-        </section>
-
-        {/* ── Proposed Stages Review Table ── */}
-        <section className="bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] shadow-2xs overflow-hidden flex flex-col pb-6">
+        {/* ── Proposed Stages & Milestones (Placed Front & Center Before Chat) ── */}
+        <section className="shrink-0 bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] shadow-2xs overflow-hidden flex flex-col pb-4">
           <div className="p-5 border-b border-[var(--vt-color-border-default,#E2E0EC)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-black text-[var(--vt-color-indigo-900,#261A66)]">
-                Proposed Stages & Checklists
+                Proposed Building Stages ({project.stages.length} Milestones)
               </h3>
               <p className="text-xs text-[var(--vt-color-neutral-500,#7C7894)] mt-0.5">
-                Every stage must have clear target dates, inspection criteria, and minimum proof requirements before locking.
+                Every stage proposed by {project.contractor.name}, showing payment tranche, percentage weight, and required proof before escrow release.
               </p>
             </div>
             <span className="text-xs font-bold text-[var(--vt-color-green-700,#1F6B3E)] bg-[var(--vt-color-green-50,#E9F6EC)] px-3 py-1 rounded-full border border-[var(--vt-color-green-200,#A3D9B1)] self-start sm:self-auto">
-              Total Weight: 100%
+              {project.stages.length} Stages · {stageWeightsTotal}%
             </span>
           </div>
 
           <div className="overflow-x-auto w-full">
-            <table className="w-full min-w-[780px] text-left text-xs border-collapse">
+            <table className="w-full min-w-[760px] text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-[var(--vt-color-border-default,#E2E0EC)] bg-[var(--vt-color-neutral-50,#F7F7FA)] text-[10.5px] font-extrabold uppercase tracking-wider text-[var(--vt-color-neutral-500,#7C7894)]">
-                  <th className="py-3 px-4">Stage # & Description</th>
+                  <th className="py-3 px-4">Stage &amp; Required Proof / Deliverables</th>
                   <th className="py-3 px-4 text-center">Weight</th>
                   <th className="py-3 px-4 text-right">Tranche Amount</th>
-                  <th className="py-3 px-4">Planned Timeline</th>
-                  <th className="py-3 px-4">Checklist Items</th>
+                  <th className="py-3 px-4">Schedule</th>
                   <th className="py-3 px-4">Proof Rules</th>
                 </tr>
               </thead>
@@ -590,15 +584,15 @@ export function ProjectPlanReviewPage({ projectId = "proj-lekki" }: ProjectPlanR
                       >
                         <td className="py-3.5 px-4">
                           <div className="flex items-start gap-2.5">
-                            <span className="w-6 h-6 rounded-md bg-[var(--vt-color-neutral-100,#EFEEF5)] font-bold text-xs flex items-center justify-center text-[var(--vt-color-indigo-900,#261A66)] shrink-0 mt-0.5">
+                            <span className="w-6 h-6 rounded-md bg-[var(--vt-color-orange-50,#FFF4EE)] border border-[var(--vt-color-orange-200,#FDCAA9)] font-bold text-xs flex items-center justify-center text-[var(--vt-color-orange-700,#B33C08)] shrink-0 mt-0.5">
                               {stg.stageNumber}
                             </span>
                             <div>
-                              <span className="font-bold text-xs text-[var(--vt-color-indigo-900,#261A66)] group-hover:text-[var(--vt-color-orange-600,#D84C0B)] transition-colors block">
+                              <span className="font-bold text-xs sm:text-[13px] text-[var(--vt-color-indigo-900,#261A66)] group-hover:text-[var(--vt-color-orange-600,#D84C0B)] transition-colors block">
                                 {stg.title}
                               </span>
                               {stg.description && (
-                                <p className="text-[11px] text-[var(--vt-color-neutral-500,#7C7894)] line-clamp-1 max-w-sm mt-0.5">
+                                <p className="text-[11.5px] text-[var(--vt-color-neutral-600,#5E5A7D)] max-w-xl mt-0.5 leading-relaxed">
                                   {stg.description}
                                 </p>
                               )}
@@ -606,30 +600,24 @@ export function ProjectPlanReviewPage({ projectId = "proj-lekki" }: ProjectPlanR
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-4 text-center font-bold text-xs text-[var(--vt-color-indigo-900,#261A66)]">
+                        <td className="py-3.5 px-4 text-center font-bold text-xs text-[var(--vt-color-indigo-900,#261A66)] whitespace-nowrap">
                           {stg.weightPercent}%
                         </td>
 
-                        <td className="py-3.5 px-4 text-right font-black text-sm text-[var(--vt-color-indigo-900,#261A66)]">
+                        <td
+                          className="py-3.5 px-4 text-right font-black text-sm text-[var(--vt-color-indigo-900,#261A66)] whitespace-nowrap"
+                          style={{ fontFeatureSettings: "'tnum' 1" }}
+                        >
                           {formatNaira(stg.trancheAmount)}
                         </td>
 
-                        <td className="py-3.5 px-4 text-[11px] text-[var(--vt-color-neutral-600,#5E5A7D)]">
+                        <td className="py-3.5 px-4 text-[11px] text-[var(--vt-color-neutral-600,#5E5A7D)] whitespace-nowrap">
                           <span>{stg.startDate}</span>
                           <span className="text-[var(--vt-color-neutral-400,#A3A0B8)] mx-1">→</span>
                           <span>{stg.targetEndDate}</span>
                         </td>
 
-                        <td className="py-3.5 px-4 text-[11px]">
-                          <span className="font-bold text-[var(--vt-color-indigo-900,#261A66)] flex items-center gap-1">
-                            <span>{stg.checklist.length} checklist items</span>
-                            <span className="text-[10px] text-[var(--vt-color-orange-600,#D84C0B)] font-medium">
-                              {isExpanded ? "(Hide)" : "(View)"}
-                            </span>
-                          </span>
-                        </td>
-
-                        <td className="py-3.5 px-4 text-[11px] text-[var(--vt-color-neutral-600,#5E5A7D)]">
+                        <td className="py-3.5 px-4 text-[11px] text-[var(--vt-color-neutral-600,#5E5A7D)] whitespace-nowrap">
                           <span className="inline-flex items-center gap-1 text-[var(--vt-color-green-700,#1F6B3E)] font-bold">
                             <IconCamera className="w-3.5 h-3.5" />
                             <span>Min 3 GPS Photos</span>
@@ -637,10 +625,9 @@ export function ProjectPlanReviewPage({ projectId = "proj-lekki" }: ProjectPlanR
                         </td>
                       </tr>
 
-                      {/* Expandable Checklist Details Row */}
                       {isExpanded && (
                         <tr className="bg-[var(--vt-color-neutral-50,#F7F7FA)]/80 animate-in fade-in duration-150">
-                          <td colSpan={6} className="py-3.5 px-6">
+                          <td colSpan={5} className="py-3.5 px-6">
                             <div className="flex flex-col gap-2">
                               <span className="font-bold text-[11px] text-[var(--vt-color-indigo-900,#261A66)] uppercase tracking-wider">
                                 Required Inspection Checklist for Stage {stg.stageNumber}:
@@ -672,8 +659,24 @@ export function ProjectPlanReviewPage({ projectId = "proj-lekki" }: ProjectPlanR
           </div>
         </section>
 
+        {/* ── Live Price & Plan Discussion Box (Owner ↔ Company) ── */}
+        <section className="shrink-0">
+          <ProposalNegotiationChat
+            requestId={linkedBrief?.id || projectId}
+            planId={linkedBrief?.planId || projectId}
+            currentRole="owner"
+            currentUserName={getOwnerSession()?.fullName || "Property Owner"}
+            counterpartyName={project.contractor.name}
+            projectTitle={project.title}
+            ownerId={linkedBrief?.ownerId || getOwnerSession()?.userId}
+            ownerEmail={linkedBrief?.ownerEmail || getOwnerSession()?.email}
+            companyId={linkedBrief?.companyId}
+            companyName={linkedBrief?.companyName || project.contractor.name}
+          />
+        </section>
+
         {/* ── Agreed Payment Structure Breakdown ── */}
-        <section className="bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] p-5 sm:p-6 shadow-2xs flex flex-col gap-4 pb-8">
+        <section className="shrink-0 bg-white rounded-2xl border border-[var(--vt-color-border-default,#E2E0EC)] p-5 sm:p-6 shadow-2xs flex flex-col gap-4 pb-8">
           <div className="border-b border-[var(--vt-color-border-default,#E2E0EC)] pb-3">
             <h3 className="text-base font-black text-[var(--vt-color-indigo-900,#261A66)]">
               Agreed Payment Structure Breakdown
